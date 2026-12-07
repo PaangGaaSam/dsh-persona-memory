@@ -64,7 +64,7 @@ import { latestSnapshot, listSnapshots, previewReset, restoreSnapshot, snapshotM
 import { PERSONA_HEADING, buildSectionText, planBudget, renderLayers } from '../lib/inject.js'
 import { decideSlot, nextSlotAfter } from '../lib/schedule.js'
 import { runSlash, SLASH_COMMANDS } from '../lib/slash.js'
-import { normalizeTimeText, parseTimeOfDay, resolveDshHome } from '../lib/util.js'
+import { normalizeTimeText, parseTimeOfDay, resolveDshHome, todayKey } from '../lib/util.js'
 
 let passed = 0
 const pending = []
@@ -4685,6 +4685,8 @@ function digestPathsFor(root, sessionsRoot) {
     personaFile: path.join(root, 'persona.md'),
     lessonsFile: path.join(root, 'lessons.md'),
     factsFile: path.join(root, 'facts.md'),
+    // 方法论阶段读事件日志；路径对象在这里写全，测试就不用靠 util 的兜底。
+    eventsFile: path.join(root, 'events.jsonl'),
     identityFile: path.join(root, 'identity.json'),
     stateFile: path.join(root, 'state.json'),
     indexFile: path.join(root, 'index.jsonl'),
@@ -4706,11 +4708,13 @@ const digestTestConfig = {
   excludeWorkspaces: [],
 }
 
-/** 只认阶段一/阶段二的假模型；failStage1 / failStage2 用来演「LLM 挂了」。 */
+/** 只认阶段一/阶段二/方法论归纳的假模型；failStage1 / failStage2 / failMethodology 用来演「LLM 挂了」。 */
 function mockDigestCtx(options = {}) {
   let stage1Calls = 0
+  let methodCalls = 0
   return {
     stage1Calls: () => stage1Calls,
+    methodCalls: () => methodCalls,
     llm: {
       stream: async function* (request) {
         const system = request.messages[0].content[0].text
@@ -4723,6 +4727,13 @@ function mockDigestCtx(options = {}) {
         if (system.includes('日记作者')) {
           if (options.failStage2 === true) throw new Error('stage2 boom')
           yield { type: 'text', text: JSON.stringify({ summary: ['一天'], unresolved: [], observations: [], lessons: [] }) }
+          return
+        }
+        if (system.includes('方法论归纳器')) {
+          methodCalls += 1
+          if (options.failMethodology === true) throw new Error('methodology boom')
+          const answer = typeof options.methodAnswer === 'function' ? options.methodAnswer(request) : options.methodAnswer
+          yield { type: 'text', text: JSON.stringify(answer ?? { add: [] }) }
           return
         }
         yield { type: 'text', text: '{}' }
@@ -4925,6 +4936,162 @@ ok('state: indexCursor is accepted through the whitelist and sanitized', async (
   // 坏游标不能变成 NaN，也不能让整份状态读不出来。
   fs.writeFileSync(file, JSON.stringify({ indexCursor: { updatedAt: 42, entries: -1 } }), 'utf8')
   assert.deepStrictEqual(loadState(file).indexCursor, { updatedAt: '', entries: 0 })
+})
+
+// ── methodology: 每晚从事件日志归纳方法论 ─────────────────────────────────────
+
+const methodologyConfig = { ...digestTestConfig, methodologyEnabled: true, methodologyWindowDays: 7 }
+
+/** 一条会话 + 独立临时目录的日更环境；log/warn 都收进 logs，warnings 单独留一份。 */
+function methodologyFixture(prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const sessionsRoot = path.join(root, 'sessions')
+  writeIndexSession(sessionsRoot, { id: 'session-aaaa1111', at: Date.now() - 60000 })
+  const paths = digestPathsFor(root, sessionsRoot)
+  const logs = []
+  const warnings = []
+  return {
+    paths,
+    logs,
+    warnings,
+    log: (message) => logs.push(message),
+    warn: (message) => {
+      logs.push(message)
+      warnings.push(message)
+    },
+  }
+}
+
+/** 两条同一目标的真实事件：一条成了、一条败了，正好是「重复出现」的最小样本。 */
+function appendMethodEvidence(paths) {
+  appendEvent(paths, { goal: '改注入顺序', process: ['先跑预算测试', '再改顺序'], result: 'accepted', reason: '预算没超' })
+  appendEvent(paths, { goal: '改注入顺序', process: ['直接改顺序'], result: 'rejected', reason: '超了提示预算' })
+}
+
+ok('methodology: two events with the same goal promote a cross-event methodology', async () => {
+  const fx = methodologyFixture('dsh-pm-method-promote-')
+  appendMethodEvidence(fx.paths)
+  const ctx = mockDigestCtx({
+    methodAnswer: { add: [{ text: '改注入顺序前先跑预算测试', triggers: ['注入顺序', '预算'], evidence: ['evt-1', 'evt-2'] }] },
+  })
+  const report = await runDigest(ctx, methodologyConfig, fx.paths, {}, fx.log, { warn: fx.warn })
+  assert.strictEqual(report.skipped, false)
+  assert.strictEqual(ctx.methodCalls(), 1, 'the whole window costs one model call')
+  const text = fs.readFileSync(fx.paths.lessonsFile, 'utf8')
+  assert.ok(text.includes('  [类型 方法论]'), text)
+  assert.ok(text.includes('[来源 自动]'), text)
+  assert.ok(text.includes('  [触发] 注入顺序, 预算'), text)
+  assert.ok(text.includes('事件归纳：evt-1、evt-2'), 'the anchor points back to the evidence')
+  assert.deepStrictEqual(readChanges(fx.paths, 1, new Date()).map((row) => row.action), ['promote'])
+  assert.ok(fx.logs.includes('methodology: 2 events → 1 candidates (1 promoted, 0 skipped)'), fx.logs.join('\n'))
+})
+
+ok('methodology: pending events are not evidence and the stage skips without a model call', async () => {
+  const fx = methodologyFixture('dsh-pm-method-pending-')
+  appendEvent(fx.paths, { goal: '改注入顺序', process: ['直接改顺序'], result: 'pending' })
+  const ctx = mockDigestCtx({ methodAnswer: { add: [{ text: 'pending 不该被采纳', triggers: ['注入顺序'], evidence: ['evt-1', 'evt-1'] }] } })
+  const report = await runDigest(ctx, methodologyConfig, fx.paths, {}, fx.log, { warn: fx.warn })
+  assert.strictEqual(report.skipped, false, 'the digest still completed')
+  assert.strictEqual(ctx.methodCalls(), 0, '还没有结果的事不能证明任何做法')
+  assert.ok(fx.logs.includes('methodology: skipped (no 7d events with a result)'), fx.logs.join('\n'))
+  assert.strictEqual(fs.existsSync(fx.paths.lessonsFile), false, 'the document is untouched')
+})
+
+ok('methodology: one-event, missing-id and repeated-id evidence are all dropped', async () => {
+  const fx = methodologyFixture('dsh-pm-method-evidence-')
+  appendMethodEvidence(fx.paths)
+  const ctx = mockDigestCtx({
+    methodAnswer: {
+      add: [
+        { text: '只引用一条事件的做法', triggers: ['顺序'], evidence: ['evt-1'] },
+        { text: '引用不存在事件的做法', triggers: ['顺序'], evidence: ['evt-1', 'evt-9'] },
+        { text: '同一条事件写两遍的做法', triggers: ['顺序'], evidence: ['evt-2', 'evt-2'] },
+      ],
+    },
+  })
+  const report = await runDigest(ctx, methodologyConfig, fx.paths, {}, fx.log, { warn: fx.warn })
+  assert.strictEqual(report.methodology.promoted, 0)
+  assert.strictEqual(report.methodology.skipped, 3, 'every candidate is counted as skipped')
+  assert.strictEqual(fs.existsSync(fx.paths.lessonsFile), false, 'nothing is written when every candidate is rejected')
+  assert.ok(fx.logs.includes('methodology: 2 events → 3 candidates (0 promoted, 3 skipped)'), fx.logs.join('\n'))
+})
+
+ok('methodology: a near-copy of an existing methodology is dropped', async () => {
+  const fx = methodologyFixture('dsh-pm-method-duplicate-')
+  const seeded = applyLessonSuggestions(emptyLessons(), [{
+    section: 'exp', text: '改注入顺序前先跑预算测试', scope: '全局', method: true,
+    triggers: ['注入顺序'], anchor: { date: todayKey(), session: '', note: '人工确认过' },
+  }], { date: todayKey() })
+  fs.writeFileSync(fx.paths.lessonsFile, seeded.text, 'utf8')
+  appendMethodEvidence(fx.paths)
+  const before = fs.readFileSync(fx.paths.lessonsFile, 'utf8')
+  // 只有标点不同：相似度 1.0，必须被当成重复丢掉。
+  const ctx = mockDigestCtx({
+    methodAnswer: { add: [{ text: '改注入顺序前先跑预算测试。', triggers: ['预算'], evidence: ['evt-1', 'evt-2'] }] },
+  })
+  const report = await runDigest(ctx, methodologyConfig, fx.paths, {}, fx.log, { warn: fx.warn })
+  assert.strictEqual(report.methodology.promoted, 0)
+  assert.strictEqual(report.methodology.skipped, 1)
+  assert.strictEqual(fs.readFileSync(fx.paths.lessonsFile, 'utf8'), before, 'lessons.md is byte-identical')
+  assert.ok(fx.logs.includes('methodology: 2 events → 1 candidates (0 promoted, 1 skipped)'), fx.logs.join('\n'))
+})
+
+ok('methodology: a failed model call only warns and the rest of the digest still runs', async () => {
+  const fx = methodologyFixture('dsh-pm-method-fail-')
+  const seeded = applyLessonSuggestions(emptyLessons(), [{
+    section: 'exp', text: '发布前先看一遍 diff 里的密钥', scope: '全局', triggers: ['发布'],
+  }], { date: todayKey() })
+  fs.writeFileSync(fx.paths.lessonsFile, seeded.text, 'utf8')
+  appendMethodEvidence(fx.paths)
+  const before = fs.readFileSync(fx.paths.lessonsFile, 'utf8')
+  const ctx = mockDigestCtx({ failMethodology: true })
+  const report = await runDigest(ctx, methodologyConfig, fx.paths, {}, fx.log, { warn: fx.warn })
+  assert.strictEqual(report.skipped, false, 'the digest itself completed')
+  assert.ok(report.daily.length > 0 && fs.existsSync(report.daily), 'the daily note was still written')
+  assert.strictEqual(fs.readFileSync(fx.paths.lessonsFile, 'utf8'), before, 'lessons.md is byte-identical')
+  assert.ok(fx.warnings.includes('methodology: skipped (methodology boom)'), fx.warnings.join('\n'))
+  assert.strictEqual(report.methodology.error, 'methodology boom')
+})
+
+ok('methodology: a full pool replaces only an automatic methodology', async () => {
+  const fx = methodologyFixture('dsh-pm-method-pool-')
+  // 24 条自动方法论 + 1 条人写的经验 = 满池；日期都落在 90 天有效期内。
+  let text = emptyLessons()
+  const autoCount = LESSON_LIMITS.exp - 1
+  FULL_POOL_EXPERIENCES.slice(0, autoCount).forEach((sentence, index) => {
+    const day = todayKey(new Date(Date.now() - (autoCount - index) * 86400000))
+    const added = applyLessonSuggestions(text, [{
+      section: 'exp', text: sentence, scope: '全局', method: true,
+      anchor: { date: day, session: 'session-seed', note: `第 ${index + 1} 次同类问题` },
+    }], { date: day })
+    assert.strictEqual(added.added, 1, added.error)
+    text = added.text
+  })
+  const humanText = '人写的经验：多源合并时主键用 varchar(32)'
+  const humanAdded = addManualLesson(text, { section: 'exp', text: humanText, scope: '全局' }, { date: todayKey() })
+  assert.strictEqual(humanAdded.changed, true, humanAdded.error)
+  fs.writeFileSync(fx.paths.lessonsFile, humanAdded.text, 'utf8')
+  appendMethodEvidence(fx.paths)
+  const ctx = mockDigestCtx({
+    methodAnswer: { add: [{ text: '先写出最小复现再动实现', triggers: ['复现', '调试'], evidence: ['evt-1', 'evt-2'] }] },
+  })
+  const report = await runDigest(ctx, methodologyConfig, fx.paths, {}, fx.log, { warn: fx.warn })
+  assert.strictEqual(report.methodology.promoted, 1)
+  const after = parseLessons(fs.readFileSync(fx.paths.lessonsFile, 'utf8'))
+  assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp, 'the pool stays at its cap')
+  assert.strictEqual(after.get('archive').length, 1)
+  // 最早确认的那条自动方法论先走（近似「最久未命中」）。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-1')
+  assert.strictEqual(after.get('archive')[0].method, true)
+  assert.strictEqual(after.get('archive')[0].source, 'auto')
+  const humanRow = after.get('exp').find((entry) => entry.text === humanText)
+  assert.ok(humanRow !== undefined, 'the human row is still in the pool')
+  assert.strictEqual(humanRow.source, 'human')
+  assert.strictEqual(humanRow.method, false)
+  const added = after.get('exp').find((entry) => entry.text === '先写出最小复现再动实现')
+  assert.ok(added !== undefined && added.method === true, 'the new methodology took the freed slot')
+  // 两条决策都留了审计行；时间戳可能落在同一毫秒，按动作排序再比。
+  assert.deepStrictEqual(readChanges(fx.paths, 1, new Date()).map((row) => row.action).sort(), ['archive', 'promote'])
 })
 
 await Promise.all(pending)
