@@ -48,6 +48,7 @@ import {
 import { extractJson, extractJsonReport, lessonsStage, parseCard, parseDaily, parseDailyObservations, parseLessonSuggestions, parsePersonaSuggestions, parseSuggestions, personaPrompt, PERSONA_SYSTEM, readRecentDailyObservations, renderDaily, runDigest, sessionKey, evidenceFromCites, detectConsequenceSignals, STAGE1_SYSTEM } from '../lib/digest.js'
 import { addManualFact, addAutoFact, archiveFact, assertFactsAppendOnly, confirmFact, describeFacts, effectiveConfidence, effectiveSource, emptyFacts, FACT_STALE_DAYS, parseFacts, searchFacts, supersedeFact, tidyFacts } from '../lib/facts.js'
 import { appendChange, describeChanges, readChanges, summarizeChanges } from '../lib/changes.js'
+import { appendEvent, assertEventsAppendOnly, emptyEvents, eventStats, nextEventId, parseEvents, readEvents, renderEventLine } from '../lib/events.js'
 import { appendHit, readHits } from '../lib/hits.js'
 import { applyShadowCandidates, parseCandidates, shadowFile } from '../lib/shadow.js'
 import { buildWeekly, maybeWeekly, weeklyFile, weeklyIsDue } from '../lib/weekly.js'
@@ -3695,6 +3696,120 @@ ok('weekly and shadow never enter the prompt', () => {
   assert.strictEqual(after, before, 'injection bytes are unchanged by the new files')
   assert.ok(!before.includes('MARKER-SHADOW'))
   assert.ok(!before.includes('MARKER-WEEKLY'))
+})
+
+// ── events (append-only structured task log) ─────────────────────────────────
+
+function tempEventPaths() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-events-'))
+  return { root, eventsFile: path.join(root, 'events.jsonl') }
+}
+
+ok('events: append and read back keep every field, and ids increase', () => {
+  const paths = tempEventPaths()
+  const first = appendEvent(paths, {
+    at: '2026-12-07T09:00:00.000Z',
+    goal: '给事件层加测试',
+    situation: { stack: 'node', demand: '复杂查询' },
+    process: ['读 facts.js 的写法', '实现 events.js', '跑测试'],
+    result: 'accepted',
+    reason: '测试全过',
+    refs: ['session-aaaa'],
+  })
+  assert.strictEqual(first.id, 'evt-1')
+  const second = appendEvent(paths, { goal: '第二个任务', process: ['做一件事'], result: 'pending' })
+  assert.strictEqual(second.id, 'evt-2')
+
+  const events = readEvents(paths)
+  assert.strictEqual(events.length, 2)
+  assert.deepStrictEqual(events[0], {
+    id: 'evt-1',
+    at: '2026-12-07T09:00:00.000Z',
+    goal: '给事件层加测试',
+    situation: { stack: 'node', demand: '复杂查询' },
+    process: ['读 facts.js 的写法', '实现 events.js', '跑测试'],
+    result: 'accepted',
+    reason: '测试全过',
+    refs: ['session-aaaa'],
+  })
+  assert.strictEqual(events[1].result, 'pending')
+  assert.deepStrictEqual(events[1].refs, [])
+  assert.strictEqual(events[1].reason, '', 'a pending event needs no reason')
+
+  // 字段顺序固定：写入的行和渲染的行必须一模一样。
+  const line = fs.readFileSync(paths.eventsFile, 'utf8').split('\n')[0]
+  assert.deepStrictEqual(Object.keys(JSON.parse(line)), ['id', 'at', 'goal', 'situation', 'process', 'result', 'reason', 'refs'])
+  assert.strictEqual(renderEventLine(events[0]), line)
+  assert.deepStrictEqual(parseEvents(line), [events[0]])
+})
+
+ok('events: a superseded id is never reused', () => {
+  const paths = tempEventPaths()
+  appendEvent(paths, { at: '2026-12-07T01:00:00.000Z', goal: '第一版', process: ['做'], result: 'pending' })
+  appendEvent(paths, { at: '2026-12-07T02:00:00.000Z', goal: '第二版', process: ['改'], result: 'partial', reason: '先做一半' })
+  // 被替代的是当前最大 id，下一个 id 仍然继续往上加，不回头补位。
+  const third = appendEvent(paths, {
+    at: '2026-12-07T03:00:00.000Z',
+    goal: '重做第二版',
+    process: ['重来'],
+    result: 'accepted',
+    reason: '第二版方向错了',
+    supersedes: 'evt-2',
+  })
+  assert.strictEqual(third.id, 'evt-3')
+  assert.strictEqual(third.supersedes, 'evt-2')
+  assert.strictEqual(readEvents(paths).length, 3, '替代是追加，不是删除')
+  const fourth = appendEvent(paths, { at: '2026-12-07T04:00:00.000Z', goal: '第四条', process: ['继续'], result: 'pending' })
+  assert.strictEqual(fourth.id, 'evt-4')
+  assert.strictEqual(nextEventId([{ id: 'evt-2' }, { id: 'evt-9' }, { id: 'evt-3' }]), 'evt-10')
+  assert.strictEqual(nextEventId([]), 'evt-1')
+})
+
+ok('events: invalid fields are refused with a clear reason', () => {
+  const paths = tempEventPaths()
+  assert.throws(() => appendEvent(paths, { goal: '一'.repeat(41), process: ['做'], result: 'pending' }), /goal 必填，40 字以内/)
+  assert.throws(() => appendEvent(paths, { goal: '任务', process: ['做'], result: 'done' }), /result 只能是 pending\/accepted\/rejected\/partial/)
+  assert.throws(() => appendEvent(paths, { goal: '任务', process: ['做'], result: 'rejected' }), /result 不是 pending 时必须写 reason/)
+  assert.throws(() => appendEvent(paths, { goal: '任务', process: [], result: 'pending' }), /process 至少 1 步/)
+  assert.throws(() => appendEvent(paths, { goal: '任务', process: ['做'], result: 'pending', situation: { a: { b: 1 } } }), /situation 只允许浅层键值|situation 的值只能是/)
+  assert.ok(!fs.existsSync(paths.eventsFile), 'a refused write leaves no file behind')
+})
+
+ok('events: the append-only guard rejects a rewritten line and allows an append', () => {
+  const first = renderEventLine({ id: 'evt-1', at: '2026-12-07T01:00:00.000Z', goal: '甲', process: ['一'], result: 'pending' })
+  const second = renderEventLine({ id: 'evt-2', at: '2026-12-07T02:00:00.000Z', goal: '乙', process: ['二'], result: 'accepted', reason: '成了' })
+  const before = `${first}\n`
+  const appended = `${before}${second}\n`
+  assert.deepStrictEqual(assertEventsAppendOnly(before, appended), [], 'pure append passes')
+  assert.deepStrictEqual(assertEventsAppendOnly(before, before), [], 'a read-back is not a violation')
+  const tampered = appended.replace('"goal":"甲"', '"goal":"丙"')
+  assert.throws(() => assertEventsAppendOnly(before, tampered), /第 1 行被改写/)
+  assert.throws(() => assertEventsAppendOnly(before, ''), /不是只追加/)
+})
+
+ok('events: stats count each result and each goal', () => {
+  const events = [
+    { id: 'evt-1', goal: '加事件层', result: 'accepted' },
+    { id: 'evt-2', goal: '加事件层', result: 'rejected' },
+    { id: 'evt-3', goal: '修测试', result: 'pending' },
+    { id: 'evt-4', goal: '修测试', result: 'partial' },
+    { id: 'evt-5', goal: '修测试', result: 'accepted' },
+  ]
+  assert.deepStrictEqual(eventStats(events), {
+    total: 5,
+    byResult: { pending: 1, accepted: 2, rejected: 1, partial: 1 },
+    byGoal: { 加事件层: 2, 修测试: 3 },
+  })
+})
+
+ok('events: a missing log reads as empty and the first append creates it', () => {
+  const paths = tempEventPaths()
+  assert.strictEqual(emptyEvents(), '')
+  assert.deepStrictEqual(readEvents(paths), [])
+  const event = appendEvent(paths, { goal: '从零开始', process: ['一条'], result: 'pending', refs: [] })
+  assert.strictEqual(event.id, 'evt-1')
+  assert.ok(fs.existsSync(paths.eventsFile))
+  assert.strictEqual(fs.readFileSync(paths.eventsFile, 'utf8').split('\n').filter((line) => line.trim().length > 0).length, 1)
 })
 
 await Promise.all(pending)
