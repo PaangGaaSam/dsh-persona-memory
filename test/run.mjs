@@ -22,9 +22,13 @@ import {
   formatDailyLesson,
   LESSON_LIMITS,
   lessonsStats,
+  matchTriggerHits,
+  matchesTrigger,
   parseDailyLessons,
   parseLessons,
+  renderLessons,
   renderLessonsInjection,
+  renderLessonsInjectionDetailed,
   replaceLesson,
   scopeMatches,
 } from '../lib/lessons.js'
@@ -2888,6 +2892,176 @@ ok('lessons: injection order, budget sharing, and the 40% ceiling', () => {
   const without = buildSectionText(paths, config, {})
   assert.ok(!without.includes('## 教训（'))
   assert.ok(without.includes('## 与用户协作的已知偏好'))
+})
+
+// ── lessons: [触发] keyword filtering ────────────────────────────────────────
+
+/** A realistic document: one untagged rule, tagged and untagged experience rows. */
+function triggerFixture() {
+  return [
+    '---', 'version: 3', 'updatedAt: 2026-12-05T00:00:00.000Z', 'title: 教训', '---', '',
+    '## 铁律', '',
+    '- [rule-1] [作用域 全局] [来源 人] [确认 2026-12-05] 删文件前先确认绝对路径（锚点：2026-12-05 · 人工新增）',
+    '',
+    '## 时效经验', '',
+    '- [exp-1] [作用域 全局] [来源 人] [确认 2026-12-05] 改注入顺序前先跑预算测试（锚点：2026-12-05 · 人工新增）',
+    '  [触发] 注入顺序, 预算',
+    '- [exp-2] [作用域 全局] [来源 人] [确认 2026-12-05] 这个仓库改完先跑一遍测试（锚点：2026-12-05 · 人工新增）',
+    '',
+    '## 已作废', '',
+  ].join('\n')
+}
+
+ok('lessons: [触发] survives parse/render and old rows still parse', () => {
+  let text = emptyLessons()
+  text = addManualLesson(text, {
+    section: 'exp',
+    text: '改注入顺序前先跑预算测试',
+    scope: '全局',
+    triggers: ['注入顺序', 'Budget TEST'],
+  }, { date: '2026-12-05' }).text
+  text = addManualLesson(text, { section: 'rule', text: '删文件前先确认绝对路径', scope: '全局' }, { date: '2026-12-05' }).text
+  const parsed = parseLessons(text)
+  assert.deepStrictEqual(parsed.get('exp')[0].triggers, ['注入顺序', 'Budget TEST'], 'the continuation line is read back')
+  assert.deepStrictEqual(parsed.get('rule')[0].triggers, [], 'a row without [触发] is unconditional')
+  assert.ok(text.includes('  [触发] 注入顺序, Budget TEST'), 'the trigger lives on a two-space continuation line')
+  assert.deepStrictEqual(parseLessons(renderLessons(parsed)), parsed, 'parse → render → parse is lossless')
+
+  // A document written before this feature: no continuation line anywhere.
+  const legacy = [
+    '## 铁律', '- [rule-7] [作用域 全局] [确认 2026-01-01] 旧条目（锚点：2026-01-01/session-a · x）', '',
+    '## 时效经验', '- [exp-3] [作用域 全局] 旧经验（锚点：2026-01-02/session-b · y）',
+  ].join('\n')
+  const old = parseLessons(legacy)
+  assert.strictEqual(old.get('rule')[0].id, 'rule-7')
+  assert.deepStrictEqual(old.get('exp')[0].triggers, [])
+})
+
+ok('lessons: keyword matching normalizes case, full-width and path separators', () => {
+  const context = { cwd: 'D:\\work\\Alpha', date: '2026-12-07', title: '2026-12-07', tags: ['构建客户端', 'PowerShell'] }
+  assert.strictEqual(matchesTrigger(['构建'], context), true)
+  assert.strictEqual(matchesTrigger(['powershell'], context), true, 'lowercase keyword hits uppercase context')
+  assert.strictEqual(matchesTrigger(['POWERSHELL'], context), true)
+  assert.strictEqual(matchesTrigger(['ＰｏｗｅｒＳｈｅｌｌ'], context), true, 'NFKC folds full-width letters')
+  assert.strictEqual(matchesTrigger(['alpha'], context), true, 'the workspace name is inside the path')
+  assert.strictEqual(matchesTrigger(['D:/work/alpha'], context), true, 'slash direction does not matter')
+  assert.strictEqual(matchesTrigger(['Vue', 'python'], context), false, 'no hit means this lesson stays out')
+  assert.strictEqual(matchesTrigger(['Vue', '构建'], context), true, 'one hit is enough')
+  assert.strictEqual(matchesTrigger(['注入'], {}), false, 'an empty context matches nothing')
+  assert.deepStrictEqual(matchTriggerHits(['构建', 'python', '构建'], context), ['构建'], 'hits are de-duplicated')
+})
+
+ok('lessons: tagged experience enters only on a matching context', () => {
+  const doc = triggerFixture()
+  const unrelated = { cwd: 'D:\\work\\other', tags: ['前端'] }
+  const out = renderLessonsInjection(doc, 2000, { cwd: 'D:\\work\\other', context: unrelated })
+  assert.ok(!out.includes('改注入顺序前先跑预算测试'), 'an unrelated context keeps the tagged experience out')
+  assert.ok(out.includes('这个仓库改完先跑一遍测试'), 'an untagged experience is always resident')
+  assert.ok(out.includes('删文件前先确认绝对路径'), 'rules are never filtered')
+
+  const hit = renderLessonsInjection(doc, 2000, { cwd: 'D:\\work\\other', context: { cwd: 'D:\\work\\other', tags: ['注入顺序'] } })
+  assert.ok(hit.includes('改注入顺序前先跑预算测试'), 'a matching context brings it back')
+
+  // When every entry is filtered out, the counters still say how many were dropped.
+  const onlyTagged = [
+    '## 铁律', '',
+    '## 时效经验', '',
+    '- [exp-1] [作用域 全局] 改注入顺序前先跑预算测试（锚点：2026-12-05 · x）', '  [触发] 注入顺序, 预算',
+    '', '## 已作废', '',
+  ].join('\n')
+  const allFiltered = renderLessonsInjectionDetailed(onlyTagged, 2000, { cwd: 'D:\\work\\other', context: unrelated })
+  assert.strictEqual(allFiltered.count, 0)
+  assert.strictEqual(allFiltered.filtered, 1)
+
+  // Even a hand-edited rule that carries [触发] is injected everywhere.
+  const ruleTagged = doc.replace('确认绝对路径（锚点：2026-12-05 · 人工新增）', '确认绝对路径（锚点：2026-12-05 · 人工新增）\n  [触发] 删文件')
+  const ruleOut = renderLessonsInjection(ruleTagged, 2000, { cwd: 'D:\\work\\other', context: unrelated })
+  assert.ok(ruleOut.includes('删文件前先确认绝对路径'))
+
+  // Hit count drives the order: more hits first.
+  const ranked = [
+    '## 铁律', '',
+    '## 时效经验', '',
+    '- [exp-1] [作用域 全局] 一条命中一个（锚点：2026-12-05 · a）', '  [触发] 构建, Python',
+    '- [exp-2] [作用域 全局] 两条都命中（锚点：2026-12-05 · b）', '  [触发] 构建, 客户端',
+    '',
+  ].join('\n')
+  const ordered = renderLessonsInjection(ranked, 2000, {
+    cwd: 'D:\\work\\other',
+    context: { cwd: 'D:\\work\\other', tags: ['构建', '客户端'] },
+  })
+  assert.ok(ordered.indexOf('两条都命中') < ordered.indexOf('一条命中一个'), 'more hits sort earlier')
+})
+
+ok('lessons: an empty context degrades to injecting everything and logs why', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-lessons-trigger-degrade-'))
+  const paths = {
+    root: dir,
+    profileFile: path.join(dir, 'profile.md'),
+    personaFile: path.join(dir, 'persona.md'),
+    lessonsFile: path.join(dir, 'lessons.md'),
+  }
+  fs.writeFileSync(paths.lessonsFile, triggerFixture(), 'utf8')
+  const config = composeConfig({}, { promptBudgetChars: 1200 })
+  const lines = []
+  // No cwd and no daily note: static context cannot judge anything.
+  const section = buildSectionText(paths, config, { log: (line) => lines.push(line) })
+  assert.ok(section.includes('改注入顺序前先跑预算测试'), '宁滥勿漏: the tagged row is still injected')
+  assert.strictEqual(lines.length, 1, 'exactly one injection log line')
+  assert.ok(
+    lines[0].startsWith('lessons: injected 3 (triggered 1, untagged 2, budget-skipped 0)'),
+    `unexpected log line: ${lines[0]}`,
+  )
+  assert.ok(lines[0].includes('degraded=no-context'), 'the log marks the degradation')
+  // The same line is readable from the layer itself, without a logger.
+  const degradedLayers = renderLayers(paths, config, {})
+  assert.ok(degradedLayers.layers.lessons.logLine.includes('degraded=no-context'))
+  const detail = renderLessonsInjectionDetailed(triggerFixture(), 2000, { context: {} })
+  assert.strictEqual(detail.degraded, true)
+  assert.strictEqual(detail.filtered, 0, 'nothing is filtered when the context cannot judge')
+})
+
+ok('lessons: triggerFilterEnabled=false keeps the pre-change injection', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-lessons-trigger-switch-'))
+  const paths = {
+    root: dir,
+    profileFile: path.join(dir, 'profile.md'),
+    personaFile: path.join(dir, 'persona.md'),
+    lessonsFile: path.join(dir, 'lessons.md'),
+  }
+  fs.writeFileSync(paths.lessonsFile, triggerFixture(), 'utf8')
+  const context = { cwd: 'D:\\work\\other', tags: ['前端'] }
+  const on = renderLayers(paths, composeConfig({}, { promptBudgetChars: 2000 }), { cwd: 'D:\\work\\other', context })
+  const off = renderLayers(paths, composeConfig({}, { promptBudgetChars: 2000, triggerFilterEnabled: false }), { cwd: 'D:\\work\\other', context })
+  assert.ok(!on.layers.lessons.text.includes('改注入顺序前先跑预算测试'))
+  assert.ok(off.layers.lessons.text.includes('改注入顺序前先跑预算测试'), 'off = every lesson resident')
+  assert.strictEqual(off.layers.lessons.filtered, 0)
+  assert.strictEqual(off.layers.lessons.triggerFilter, false)
+  assert.strictEqual(
+    off.layers.lessons.text,
+    renderLessonsInjection(triggerFixture(), off.allocations.lessons, { cwd: 'D:\\work\\other', triggerFilter: false }),
+    'off renders exactly the old (all resident) view',
+  )
+  // Config validation: the switch is a boolean, in the editable whitelist.
+  assert.strictEqual(composeConfig({}, {}).triggerFilterEnabled, true)
+  assert.throws(() => composeConfig({}, { triggerFilterEnabled: 'yes' }), /triggerFilterEnabled must be a boolean/)
+  assert.ok(EDITABLE_KEYS.includes('triggerFilterEnabled'))
+})
+
+ok('lessons: generated triggers land on the continuation line, array or comma string', () => {
+  const parsed = parseLessonSuggestions({
+    add: [
+      { section: 'exp', text: '改注入顺序前先跑预算测试', scope: '全局', triggers: ['注入顺序', '预算'], anchor: '2026-12-05/session-a · 没跑测试就改了' },
+      { section: 'exp', text: '构建客户端再刷新页面', scope: '全局', triggers: '构建, 客户端', anchor: '2026-12-05/session-a · 刷新没生效' },
+      { section: 'rule', text: '发布前先看一遍 diff', scope: '全局', anchor: '2026-12-05/session-a · 差点带出密钥' },
+    ],
+  }, '2026-12-05')
+  assert.deepStrictEqual(parsed[0].triggers, ['注入顺序', '预算'])
+  assert.deepStrictEqual(parsed[1].triggers, ['构建', '客户端'], 'a comma string is accepted too')
+  assert.deepStrictEqual(parsed[2].triggers, [])
+  const merged = applyLessonSuggestions(emptyLessons(), parsed, { date: '2026-12-05', autonomyRules: true })
+  assert.ok(merged.text.includes('  [触发] 注入顺序, 预算'))
+  assert.ok(merged.text.includes('  [触发] 构建, 客户端'))
 })
 
 // ── facts (stage 1: human-written, tool-retrieved) ────────────────────────────
