@@ -14,7 +14,7 @@ There is one more layer, **facts**: verifiable details such as install paths, ve
 
 ## What you see after installing
 
-Open **Settings → Plugins → Memory & persona**. Seven cards:
+Open **Settings → Plugins → Memory & persona**. Eight cards:
 
 | Card | What it is, in one line |
 |---|---|
@@ -23,6 +23,7 @@ Open **Settings → Plugins → Memory & persona**. Seven cards:
 | **Lessons** | Hard rules (the system writes them tagged `[来源 自动]`, or a human does; a full pool parks new ones) + timely lessons (expire) + retired rows (kept for reading) |
 | **Facts** | Verifiable details, never in the prompt; each row carries a source tag (auto / human), an anchor and one verify command |
 | **Memory changes** | The audit trail of autonomous writes: the week's summary plus one row per add / merge / retirement / supersession, retirable while the entry is live |
+| **This week** | The newest weekly report: date, four numbers, and the full markdown on demand |
 | **History** | Pre-write backups you can roll back to |
 | **Daily note** | The latest `daily/YYYY-MM-DD.md` |
 
@@ -146,6 +147,18 @@ Autonomy only works if the human can see it. Every automatic write, merge, retir
 - Otherwise the card is read-only: it cannot edit a sentence, and a change row is never a second copy of memory — it is the audit trail.
 - `GET /persona-memory/changes?days=7` returns the same rows and summary for anything outside the page.
 
+## Shadow mode: what the model *would* file
+
+The digest also runs one extra extraction after the fact housekeeping: it reads today's daily note, the existing facts (id + sentence, for de-duplication) and the candidates already collected, then writes **candidates** — never facts. Everything lands in `facts-candidates.md` (append-only, same row shape as `facts.md`, ids `cand-<date>-<n>`); nothing is injected, no tool can write it, and the settings page does not show it. That is the point: watch what the model would file before granting it the pen.
+
+The rules are enforced in code, not only in the prompt: opinion words (`我认为 / 应该 / 可能 …`) are dropped, a row without `note` is dropped, a sentence ≥0.85 similar to an existing fact or an earlier candidate is dropped, and an unknown scope degrades to 全局. At most five rows per run. The log line is `facts-shadow: N candidates (M rejected: subjective=…, no-note=…, duplicate=…)`; a failed extraction is a warning and the rest of the run continues.
+
+## Weekly report (local only, never injected)
+
+The first digest of the week writes `weekly/<YYYY-MM-DD>.md` (a date, not an ISO week number, so a year boundary is unambiguous). It contains, all from local files and **without a model call**: the week's adds / merges / retirements / supersessions from `logs/changes-*.jsonl` (layer and source included, at most ten rows each), the self-account rows that were promoted / demoted / superseded, the profile version movement plus current section counts, and the **open threads** (`## 延续待办`) from the last seven daily notes — de-duplicated at 0.8 similarity, ranked by how many days they appeared, capped at ten.
+
+That last part is the reason this exists: `## 延续待办` used to be write-only. It is now visible in the weekly report and in the settings page's **This week** block, and it still never enters the prompt. `weeklyEnabled` (default true) and `weeklyEveryDays` (default 7) live in the config and on the page. `GET /persona-memory/weekly?days=7` returns the newest markdown plus its four numbers; no report yet is an empty state, not an error.
+
 ## Settings page
 
 The plugin ships a browser half (`dsh.client`) that registers a **Memory & persona** section inside the host settings. It shows run status, lets you change schedule / model / budget / scope, run a digest by hand (optionally forcing the self-account merge), pin or unpin single rows, roll back to a pre-write backup, and read the latest daily note.
@@ -159,6 +172,8 @@ Both the profile and self-account cards list **3 rows per section** by default (
 The **facts** card mirrors the lessons card: its first line says "not injected", then counts (live / retired), rows (source tag, id, scope, confirmation date, confidence and evidence count for automatic rows, anchor, verify command, `possible stale`), an add form (text + scope + verify command + optional prompt cue), and "confirm" / "retire (reason required)" per row. Failures are shown inside the card, never in a dialog.
 
 The **memory changes** card is the audit trail described above: the week's summary line plus the change rows, each retirable while its entry is live.
+
+The **this week** block sits directly under it: the newest report's date and four numbers, with **show full report** expanding the markdown. Without a report it says "no weekly report yet — it appears after the first digest of the week".
 
 Every switch in the config block can be changed on the page — including the "who I think I am" date threshold and the demote window — so the patch row is never the only way in. Each field carries a one-line explanation of what it changes, and the page validates what it can (time format, numeric ranges) before the request leaves: an invalid value shows a message under the control and disables **Save**. **A successful save leaves the value that was just written on disk in the form** — the page refills from the config it reads back, so the field never snaps back to the old value. Times accept full-width input (`23：00`, `２３：００`): it is folded to `23:00` as you type, while `23:0` / `23` / `23:00:00` still fail. **Provider and model are dropdowns** fed by the host's own model catalogue (`ctx.llm.listProviders()` / `listModels()`, served over `GET /persona-memory/models`); the controls use `color-scheme: inherit`, so the closed box and the native popup follow whatever light/dark scheme the host resolved. When an adapter cannot enumerate its models the fields fall back to free-text inputs, and the value already saved is always kept as an option, so opening the page can never silently change it.
 
@@ -237,11 +252,13 @@ $DSH_HOME/persona-memory/
 ├── lessons.md            # lessons (rules / experiences / retired; append-only, invalidate-only)
 ├── facts.md              # facts (global / local / workspace; looked up, never injected; append-only)
 ├── facts.hits.jsonl      # one line per facts_search hit (feeds "90 days unused" and ranking; never rewrites a row)
+├── facts-candidates.md   # shadow mode: candidates the model would file (never injected, never facts.md)
 ├── identity.json         # identity block cache (derived view; never written back)
 ├── config.json           # settings-page overrides (optional)
 ├── daily/YYYY-MM-DD.md   # daily note: summary / observations / judgments / suspects / open threads
 ├── history/              # pre-write backups: profile-<date>-<ms>.md (same for persona / lessons / facts)
 ├── backups/              # /backup, /new, /reload snapshots: backup-<ts>/ reset-<ts>/ safety-<ts>/
+├── weekly/YYYY-MM-DD.md  # weekly report (local only; never injected)
 ├── state.json            # scheduler state
 ├── logs/run-YYYY-MM-DD.jsonl     # digest log
 └── logs/changes-YYYY-MM-DD.jsonl # autonomous writes / merges / retirements / supersessions
@@ -267,6 +284,8 @@ $DSH_HOME/persona-memory/
         factsAutoPerTurn: 1
         factsAutoPerDay: 5
         autonomyRules: true
+        weeklyEnabled: true
+        weeklyEveryDays: 7
         excludeWorkspaces: []
 ```
 
@@ -292,6 +311,7 @@ $DSH_HOME/persona-memory/
 | `POST /persona-memory/facts/archive` | `{ id, reason }` — retire; **reason required**, the sentence and its `[验证]` command are kept in retired |
 | `POST /persona-memory/facts/confirm` | `{ id }` — refresh the confirmation date (only 180 unconfirmed days mark a row stale) |
 | `GET /persona-memory/changes` | `?days=7` — autonomous writes/merges/retirements/supersessions with `{days, summary, rows}` |
+| `GET /persona-memory/weekly` | `?days=7` — the newest weekly markdown plus `{date, summary}`; empty state when none exists |
 
 Every non-loopback request is rejected with 403; wrong methods get 405.
 
@@ -299,6 +319,7 @@ Every non-loopback request is rejected with 403; wrong methods get 405.
 
 - Requires the host process to be running at the scheduled time. A slot that passes while nothing is watching is **not** replayed: the next start re-arms the next future slot and the missed one leaves a single warning line in `logs/run-<day>.jsonl`. A run that starts on time and then fails is not retried either — the failure stays in the log and in `lastError`.
 - The pool caps (10 rules / 25 experiences) bound what lives in `lessons.md`, not what reaches the prompt: the lessons layer is still cut to its share of the character budget, and the settings page reports how many rows that left out. A bigger pool keeps a lesson out of the daily note instead of dropping it.
+- Shadow candidates and the weekly report are local files only and never enter the prompt; the weekly report is arithmetic over local records with no model call, so an unavailable model cannot break it. A failed shadow extraction is a warning and the rest of the run finishes.
 - **Autonomous facts are bounded by three mechanical rules, not by the model's judgment**: a judgment-word gate refuses 「我认为 / 应该 / 可能 …」, `factsAutoPerTurn` / `factsAutoPerDay` stop a burst, and the 90-day-no-hit retirement only ever applies to `[来源 自动]` rows with confidence below 0.7. A human row is never merged into, expired, superseded or relabelled.
 - **Rule autonomy keeps every existing cap**: the tenth armed rule is still the maximum, the eleventh is parked as 待确认, and a human can always retire or replace an automatic rule. Turning `autonomyRules` off restores "every rule needs approval".
 - Model output must be JSON; parsing tolerates prose/fences but a bad generation only degrades that stage (the other stages still write).

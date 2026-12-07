@@ -2,6 +2,7 @@ import assert from 'node:assert'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
 import { collectSessions, decodeSessionLog, parseSessionLog } from '../lib/collector.js'
 import { composeConfig, EDITABLE_KEYS, loadOverrides, publicConfig, saveOverrides } from '../lib/config.js'
@@ -48,6 +49,8 @@ import { extractJson, extractJsonReport, lessonsStage, parseCard, parseDaily, pa
 import { addManualFact, addAutoFact, archiveFact, assertFactsAppendOnly, confirmFact, describeFacts, effectiveConfidence, effectiveSource, emptyFacts, FACT_STALE_DAYS, parseFacts, searchFacts, supersedeFact, tidyFacts } from '../lib/facts.js'
 import { appendChange, describeChanges, readChanges, summarizeChanges } from '../lib/changes.js'
 import { appendHit, readHits } from '../lib/hits.js'
+import { applyShadowCandidates, parseCandidates, shadowFile } from '../lib/shadow.js'
+import { buildWeekly, maybeWeekly, weeklyFile, weeklyIsDue } from '../lib/weekly.js'
 import { formatReport } from '../lib/report.js'
 import { latestSnapshot, listSnapshots, previewReset, restoreSnapshot, snapshotMemory } from '../lib/reset.js'
 import { PERSONA_HEADING, buildSectionText, planBudget, renderLayers } from '../lib/inject.js'
@@ -580,9 +583,11 @@ ok('client: seedDraft maps config values to a draft and mutates nothing', () => 
     personaDemoteAfterDays: 30,
     factsAutoPerTurn: 1,
     factsAutoPerDay: 5,
+    weeklyEveryDays: 7,
     autoApply: true,
     personaEnabled: false,
     autonomyRules: true,
+    weeklyEnabled: false,
     keepRaw: true,
     excludeWorkspaces: ['C:\\a', 'C:\\b'],
   }
@@ -603,9 +608,11 @@ ok('client: seedDraft maps config values to a draft and mutates nothing', () => 
     personaDemoteAfterDays: '30',
     factsAutoPerTurn: '1',
     factsAutoPerDay: '5',
+    weeklyEveryDays: '7',
     autoApply: true,
     personaEnabled: false,
     autonomyRules: true,
+    weeklyEnabled: false,
     keepRaw: true,
     excludeWorkspaces: 'C:\\a\nC:\\b',
   })
@@ -992,6 +999,28 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   await new Promise((resolve) => setTimeout(resolve, 0))
   rerender()
   assert.ok(rendered.some((text) => text.includes('尚未生成')), 'says so when no identity block exists yet')
+  currentPayload = payload
+
+  // Weekly: empty state first, then a generated report with an expandable body.
+  assert.ok(rendered.some((text) => text.includes('本周还没生成')), 'the weekly block starts empty')
+  currentPayload = {
+    ...payload,
+    weekly: {
+      date: '2026-12-07',
+      summary: { add: 2, merge: 1, archive: 0, supersede: 0 },
+      markdown: '# 周报\n\nMARKER-WEEKLY\n',
+    },
+  }
+  timers[0]()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('2026-12-07') && text.includes('新增 2')), 'the weekly header shows the date and the four numbers')
+  const weeklyExpand = elements.find((element) => element.type === 'button' && element.props.children === '展开全文')
+  assert.ok(weeklyExpand !== undefined, 'the report offers an expand toggle')
+  assert.ok(!rendered.some((text) => text.includes('MARKER-WEEKLY')), 'the markdown is collapsed by default')
+  weeklyExpand.props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('MARKER-WEEKLY')), 'expanding shows the markdown')
   currentPayload = payload
 
   // Provider and model become selects once the host catalogue lands, and the
@@ -1387,6 +1416,23 @@ ok('routes: loopback guard, method checks, run/config/pin/history/rollback', asy
   assert.strictEqual(changesBody.rows[0].id, 'fact-9')
   assert.strictEqual((await call('changes', { method: 'POST' })).status, 405)
   assert.strictEqual((await call('changes', { remote: '10.1.2.3' })).status, 403)
+
+  // Weekly: an absent report is a valid empty state, not an error.
+  const weeklyEmpty = await call('weekly')
+  assert.strictEqual(weeklyEmpty.status, 200)
+  const weeklyEmptyBody = JSON.parse(weeklyEmpty.body)
+  assert.strictEqual(weeklyEmptyBody.date, null)
+  assert.strictEqual(weeklyEmptyBody.markdown, '')
+  assert.strictEqual(weeklyEmptyBody.summary.add, 0)
+  fs.mkdirSync(path.join(dir, 'weekly'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'weekly', '2026-12-07.md'), '# 周报 MARKER-WEEKLY\n', 'utf8')
+  const weekly = await call('weekly', { query: '?days=7' })
+  assert.strictEqual(weekly.status, 200)
+  const weeklyBody = JSON.parse(weekly.body)
+  assert.strictEqual(weeklyBody.date, '2026-12-07')
+  assert.ok(weeklyBody.markdown.includes('MARKER-WEEKLY'))
+  assert.strictEqual((await call('weekly', { method: 'POST' })).status, 405)
+  assert.strictEqual((await call('weekly', { remote: '10.1.2.3' })).status, 403)
 
   const rollback = await call('rollback', { method: 'POST', body: { doc: 'profile', name: 'profile-2026-11-10-5000.md' } })
   assert.strictEqual(rollback.status, 200)
@@ -3005,8 +3051,7 @@ ok('facts: a miss says so even when every fact belongs to another workspace', ()
 // ---------------------------------------------------------------------------
 
 /** Write a fixture tree: `{ 'daily/2026-11-10.md': 'text' }`. */
-function writeTree(root, files) {
-  for (const [rel, text] of Object.entries(files)) {
+function writeTree(root, files) {  for (const [rel, text] of Object.entries(files)) {
     const file = path.join(root, rel)
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, text, 'utf8')
@@ -3473,6 +3518,183 @@ ok('facts: a row written before the source field reads as human and is never rel
   const human = addManualFact(legacy, { text: '今天新加的一条。' }, { date: '2026-12-07' })
   assert.ok(human.text.includes('[来源 人]'), human.text)
   assert.deepStrictEqual(assertFactsAppendOnly(legacy, human.text), [])
+})
+
+/** One minimal DSH session log (zstd frames, one per line). */
+function writeSessionLog(sessionsRoot, { id, cwd = 'D:\\work\\alpha', at = Date.now() - 60000 }) {
+  const dir = path.join(sessionsRoot, 'ws-fixture', id)
+  fs.mkdirSync(dir, { recursive: true })
+  const lines = [
+    { type: 'session', time: at, data: { id, cwd, createdAt: at } },
+    { type: 'user/message', time: at, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我确认一下插件目录在哪' }] } },
+    { type: 'assistant/message', time: at, data: { message: { content: [{ type: 'text', text: '我先查一下事实库。' }] } } },
+  ]
+  const buffer = Buffer.concat(lines.map((line) => zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(line)}\n`))))
+  fs.writeFileSync(path.join(dir, 'session-1.jsonl.zstd'), buffer)
+}
+
+ok('shadow: candidates land in the sidecar while facts.md stays byte-identical', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-shadow-'))
+  const paths = {
+    root,
+    factsFile: path.join(root, 'facts.md'),
+    dailyDir: path.join(root, 'daily'),
+    logDir: path.join(root, 'logs'),
+  }
+  fs.writeFileSync(paths.factsFile, addManualFact(emptyFacts(), {
+    text: 'DSH 装在 D:\\deepseekharness。',
+    scope: '本机',
+  }, { date: '2026-12-01' }).text, 'utf8')
+  const factsBefore = fs.readFileSync(paths.factsFile)
+  const logs = []
+  const first = applyShadowCandidates(paths, [
+    { text: '端口是 65100。', scope: '本机', note: '用户说的', verify: 'netstat -ano | findstr 65100' },
+    { text: '我觉得应该先备份。', scope: '本机', note: '判断句' },
+    { text: 'Node 版本是 24。', scope: '本机', note: '' },
+    { text: 'DSH 装在 D:\\deepseekharness 目录。', scope: '本机', note: '重复' },
+    { text: '配置在 E:\\cfg。', scope: 'D:\\other', note: '不在允许集合' },
+  ], { date: '2026-12-07', cwdList: ['D:\\work\\alpha'], log: (message) => logs.push(message) })
+  assert.strictEqual(first.added, 2)
+  assert.deepStrictEqual(first.rejected, { subjective: 1, noNote: 1, duplicate: 1, scope: 1 })
+  assert.deepStrictEqual(fs.readFileSync(paths.factsFile), factsBefore, 'facts.md is never written')
+  const text = fs.readFileSync(shadowFile(paths), 'utf8')
+  const parsed = parseCandidates(text)
+  assert.strictEqual(parsed.length, 2)
+  assert.strictEqual(parsed[0].id, 'cand-2026-12-07-1')
+  assert.ok(parsed[0].text.includes('端口是 65100'), parsed[0].text)
+  assert.ok(text.includes('[来源 影子]'))
+  assert.ok(text.includes('[日期 2026-12-07]'))
+  assert.ok(text.includes('[验证] netstat -ano | findstr 65100'))
+  assert.ok(text.includes('（锚点：2026-12-07 · 用户说的）'), text)
+  assert.strictEqual(parsed[1].scope, '全局', 'an unknown scope degrades to 全局')
+  assert.strictEqual(logs[0], 'facts-shadow: 2 candidates (3 rejected: subjective=1, no-note=1, duplicate=1)')
+  assert.strictEqual(logs[1], 'facts-shadow: 1 scope(s) downgraded to 全局')
+
+  const second = applyShadowCandidates(paths, [{ text: '端口是 65100。', scope: '本机', note: '又看到了' }], { date: '2026-12-08', log: () => {} })
+  assert.strictEqual(second.added, 0)
+  assert.strictEqual(second.rejected.duplicate, 1, 'an existing candidate is never added twice')
+  assert.strictEqual(parseCandidates(fs.readFileSync(shadowFile(paths), 'utf8')).length, 2)
+})
+
+ok('shadow: a failed extraction only warns and the rest of the digest still runs', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-shadow-fail-'))
+  const sessionsRoot2 = path.join(root, 'sessions')
+  writeSessionLog(sessionsRoot2, { id: 'session-shadow1', cwd: 'D:\\work\\alpha' })
+  const paths = {
+    root,
+    sessionsRoot: sessionsRoot2,
+    dailyDir: path.join(root, 'daily'),
+    profileFile: path.join(root, 'profile.md'),
+    personaFile: path.join(root, 'persona.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    factsFile: path.join(root, 'facts.md'),
+    identityFile: path.join(root, 'identity.json'),
+    stateFile: path.join(root, 'state.json'),
+    lockFile: path.join(root, '.lock'),
+    logDir: path.join(root, 'logs'),
+  }
+  fs.writeFileSync(paths.factsFile, addManualFact(emptyFacts(), { text: '端口是 65100。' }, { date: '2026-12-01' }).text, 'utf8')
+  const factsBefore = fs.readFileSync(paths.factsFile)
+  const warnings = []
+  const ctx = {
+    llm: {
+      stream: async function* (options) {
+        const system = options.messages[0].content[0].text
+        if (system.includes('事实候选提炼器')) throw new Error('shadow boom')
+        let out = '{}'
+        if (system.includes('会话抽取器')) {
+          out = JSON.stringify({ topic: '影子失败', observations: [], self: [], lessons: [], unresolved: [] })
+        } else if (system.includes('日记作者')) {
+          out = JSON.stringify({ summary: ['一次普通对话'], observations: [], unresolved: [] })
+        } else if (system.includes('工作画像归纳器')) {
+          out = JSON.stringify({ fields: { role: { text: '', basis: [] } } })
+        }
+        yield { type: 'text', text: out }
+      },
+    },
+  }
+  const config = composeConfig({}, { autoApply: false, personaEnabled: false })
+  const state = { lastPersonaRunDay: '', lastWeeklyDay: '', excludeSessionIds: [], runs: [] }
+  const report = await runDigest(ctx, config, paths, state, () => {}, { warn: (message) => warnings.push(message) })
+  assert.strictEqual(report.skipped, false)
+  assert.ok(fs.existsSync(report.daily), 'the daily note is still written')
+  assert.ok(fs.readFileSync(report.daily, 'utf8').includes('一次普通对话'))
+  assert.ok(warnings.some((message) => message.startsWith('facts shadow failed')), warnings.join(' | '))
+  assert.deepStrictEqual(fs.readFileSync(paths.factsFile), factsBefore, 'facts.md is untouched')
+  assert.ok(!fs.existsSync(shadowFile(paths)), 'no candidate file is created by a failed pass')
+  assert.strictEqual(report.shadow.added, 0)
+})
+
+ok('weekly: aggregates changes and ranks de-duplicated open threads', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-weekly-'))
+  const paths = {
+    root,
+    dailyDir: path.join(root, 'daily'),
+    logDir: path.join(root, 'logs'),
+    profileFile: path.join(root, 'profile.md'),
+    factsFile: path.join(root, 'facts.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    personaFile: path.join(root, 'persona.md'),
+  }
+  fs.mkdirSync(paths.dailyDir, { recursive: true })
+  appendChange(paths, { layer: 'facts', action: 'add', id: 'fact-1', text: '端口是 65100。', note: '自动写入', source: 'auto', at: '2026-12-05T02:00:00.000Z' })
+  appendChange(paths, { layer: 'facts', action: 'merge', id: 'fact-1', text: '端口是 65100。', note: '再次命中', source: 'auto', at: '2026-12-05T03:00:00.000Z' })
+  appendChange(paths, { layer: 'lessons', action: 'archive', id: 'exp-1', text: '旧经验。', note: '90 天无确认', source: 'auto', at: '2026-12-06T02:00:00.000Z' })
+  appendChange(paths, { layer: 'facts', action: 'archive', id: 'fact-2', text: '旧事实。', note: '90 天未命中', source: 'auto', at: '2026-12-06T03:00:00.000Z' })
+  appendChange(paths, { layer: 'lessons', action: 'supersede', id: 'rule-1', text: '新的铁律。', note: '人工替换', source: 'human', at: '2026-12-06T04:00:00.000Z' })
+  appendChange(paths, { layer: 'persona', action: 'promote', id: 'core-1', text: '我现在会先验证再动手。', note: '自述合并', source: 'auto', at: '2026-12-06T05:00:00.000Z' })
+  fs.writeFileSync(path.join(paths.dailyDir, '2026-12-05.md'), ['# 2026-12-05', '', '## 延续待办', '- 重启后验证', '- 补测试', ''].join('\n'), 'utf8')
+  fs.writeFileSync(path.join(paths.dailyDir, '2026-12-06.md'), ['# 2026-12-06', '', '## 延续待办', '- 重启后验证。', ''].join('\n'), 'utf8')
+  fs.writeFileSync(paths.profileFile, emptyProfile(PROFILE_SECTIONS, '用户画像').replace('version: 0', 'version: 4'), 'utf8')
+  const state = {
+    lastWeeklyDay: '',
+    runs: [
+      { date: '2026-12-05', profile: { version: 2, applied: 2, merged: 1 } },
+      { date: '2026-12-06', profile: { version: 4, applied: 1, merged: 0 } },
+    ],
+  }
+  const config = composeConfig({}, {})
+  const doc = buildWeekly(paths, state, config, { date: '2026-12-07', days: 7 })
+  assert.deepStrictEqual(doc.stats, { add: 1, merge: 1, archive: 2, supersede: 1 })
+  assert.strictEqual(doc.persona.promote.length, 1)
+  assert.strictEqual(doc.profile.from, 2)
+  assert.strictEqual(doc.profile.to, 4)
+  assert.deepStrictEqual(doc.todos.map((item) => [item.text, item.count]), [['重启后验证。', 2], ['补测试', 1]])
+  assert.ok(doc.markdown.includes('## 本周变化'))
+  assert.ok(doc.markdown.includes('## 自述'))
+  assert.ok(doc.markdown.includes('## 画像'))
+  assert.ok(doc.markdown.includes('## 未完成事项'))
+  assert.ok(doc.markdown.includes('[教训 / 人]'), 'the human source is marked')
+
+  assert.strictEqual(maybeWeekly(paths, state, config, '2026-12-07', () => {}).date, '2026-12-07')
+  assert.ok(fs.existsSync(weeklyFile(paths, '2026-12-07')))
+  assert.strictEqual(state.lastWeeklyDay, '2026-12-07')
+  assert.strictEqual(weeklyIsDue(paths, state, config, '2026-12-10'), false)
+  assert.strictEqual(weeklyIsDue(paths, state, config, '2026-12-14'), true)
+  assert.strictEqual(weeklyIsDue(paths, state, composeConfig({}, { weeklyEnabled: false }), '2027-01-01'), false)
+})
+
+ok('weekly and shadow never enter the prompt', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-weekly-prompt-'))
+  const paths = {
+    root,
+    dailyDir: path.join(root, 'daily'),
+    logDir: path.join(root, 'logs'),
+    profileFile: path.join(root, 'profile.md'),
+    personaFile: path.join(root, 'persona.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    factsFile: path.join(root, 'facts.md'),
+  }
+  fs.writeFileSync(paths.profileFile, emptyProfile(PROFILE_SECTIONS, '用户画像').replace('## 沟通习惯\n', '## 沟通习惯\n- [style-1] [置信度 0.90] [最后验证 2026-12-01] 先给结论（证据：2026-12-01/s）\n'), 'utf8')
+  const config = composeConfig({}, {})
+  const before = buildSectionText(paths, config, { cwd: 'D:\\work\\alpha' })
+  fs.writeFileSync(shadowFile(paths), '---\nversion: 1\n---\n\n## 候选\n- [cand-2026-12-07-1] [作用域 全局] [来源 影子] [日期 2026-12-07] 影子标记 MARKER-SHADOW（锚点：2026-12-07 · x）\n', 'utf8')
+  fs.mkdirSync(path.join(root, 'weekly'), { recursive: true })
+  fs.writeFileSync(weeklyFile(paths, '2026-12-07'), '# 周报 MARKER-WEEKLY\n', 'utf8')
+  const after = buildSectionText(paths, config, { cwd: 'D:\\work\\alpha' })
+  assert.strictEqual(after, before, 'injection bytes are unchanged by the new files')
+  assert.ok(!before.includes('MARKER-SHADOW'))
+  assert.ok(!before.includes('MARKER-WEEKLY'))
 })
 
 await Promise.all(pending)
