@@ -1,0 +1,20 @@
+# 依赖与构建产物
+node_modules/
+
+# 本地资料：架构图、权限修好的备份、临时验证快照，都不属于要发布的代码
+.archify/
+.acl-recovery/
+.verify-snapshots/
+
+# 交接文档留在本地：含本机路径、凭据现状与个人对话摘要，不随仓库发布
+STATUS.md
+
+# 环境与日志
+.env
+.env.*
+*.log
+logs/
+
+# 操作系统杂物
+.DS_Store
+Thumbs.db

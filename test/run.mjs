@@ -2690,9 +2690,11 @@ ok('lessons: one bare entry object still becomes a suggestion', () => {
 })
 
 ok('lessons: the 2026-11-11 cut-off answer is kept and reported as truncated', async () => {
-  // The real response that shipped zero lessons while the run reported success.
-  const raw = fs.readFileSync(new URL('./fixtures/lessons-truncated-2026-11-11.txt', import.meta.url), 'utf8')
-  assert.strictEqual(raw.length, 1437, 'the fixture is the real response, not a resized copy')
+  // A synthetic cut-off answer: one complete entry, then an unclosed fragment. It
+  // used to be a real response, which put private conversation content in a public
+  // repo; the shape (and the length the warn line quotes) is what the test needs.
+  const raw = fs.readFileSync(new URL('./fixtures/lessons-truncated.txt', import.meta.url), 'utf8')
+  assert.strictEqual(raw.length, 1437, 'the fixture is a fixed synthetic shape, not a resized copy')
   const extracted = extractJsonReport(raw)
   assert.strictEqual(extracted.complete, false, 'the outer array never closed')
   assert.strictEqual(extracted.value.section, 'exp', 'the lenient pass still found one entry')
