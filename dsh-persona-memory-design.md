@@ -1,4 +1,4 @@
-# dsh-persona-memory 设计文档（更新至 v0.4.0）
+# dsh-persona-memory 设计文档（更新至 v0.4.1）
 
 > 目标：每天定时跨工作区、跨会话总结当天内容 → 沉淀到同一份记忆 → 提炼用户的沟通习惯与思维模式 → 每轮对话自动注入，让回复更贴合用户。
 >
@@ -753,3 +753,36 @@ title: 助手性格
 **宿主契约（0.2.2-rc.1 实测）**：工具 `execute(args, exec)` 的 `exec.agent.session.id` 是会话 id；当前 turn 由 `ctx.agents.turnBoundaryOf(session).lastTurn` 给出（`/dsh/node_modules/@deepseek-ai/dsh-agent/lib/index.js` 的 `turnBoundaryOf`），`session.log` 里有 `turn/start` 事件兜底。`ctx.get` 取可选服务，不需要把 `agents` 写进模块级 inject。
 
 **验证**：`node test/run.mjs` 108 项。新增 7 项：自动写入的标记 / 锚点 / note 拒收 / 判断词拒收 / 轮次与每日限额；相似合并与证据追加（含篡改检测）；推翻自动条目 vs 拒收人写条目；铁律自主生效 / 满池落待确认 / 关开关回退；命中计数写入旁路文件 + 90 天整理只动自动条目；变化日志两行与汇总；无来源标记的历史行按人处理且不补标记。
+
+## 29. 影子事实提炼 + 周报（v0.4.1）
+
+**为什么先影子**：v0.4.0 给了模型写事实的权力，但「它会提炼出什么」还没有样本。直接观察线上事实库等于拿用户的库做实验，所以这一版只加一条**旁路**：日更照常跑，模型照常提炼，产物写进 `facts-candidates.md`，谁都不读。等候选攒够样本再决定要不要转正；转正前的线上行为一个字节都不变。
+
+**A. 影子提炼（`lib/shadow.js` + digest 里的 `shadowStage`）**
+
+- 时机：日更在 facts 整理**之后**跑这一步（整理会合并/作废自动条目，先去重再提炼，候选才和最终事实一致）。一次 LLM 调用，提示词独立（`SHADOW_SYSTEM`），不复用教训提示词。
+- 输入：当天日报全文、现有事实的「id + 原句」摘要（只用于去重，不塞整份文件）、已有影子候选的「id + 原句」摘要、本轮会话的 cwd 列表（作为允许的作用域）。
+- 输出：`{"add":[{"text","scope","note","verify"}]}`，最多 5 条。代码裁决的硬规则：命中主观词丢（subjective）、`note` 为空丢（no-note）、与 facts 或已有候选相似度 ≥0.85 丢（duplicate）、`scope` 不在 {全局, 本机, cwd 列表} 内降级为全局并计数。硬规则写在 `applyShadowCandidates` 里，提示词只是说明。
+- 落盘：`facts-candidates.md`，一行一条 `- [cand-<日期>-<序号>] [作用域 …] [来源 影子] [日期 …] 原句（锚点：日期/session · note）`，`[验证]` 是续行。只追加、不改写；结构参照 facts.md，但**独立成档**：不参与「已作废」体系，不进检索，不进提示词。
+- 日志：必须一行 `facts-shadow: N candidates (M rejected: subjective=D, no-note=E, duplicate=F)`；有降级时再补一行 `facts-shadow: G scope(s) downgraded to 全局`。
+- 失败：抛错只记 `warn`（`facts shadow failed: …`），其余阶段照常完成——和既有分段降级一致。没有日报时跳过并记一行。
+- 边界：不写 facts.md、不注册写工具、不上设置页、不进提示词。
+
+**B. 周报（`lib/weekly.js`）**
+
+- 触发：日更末尾 `maybeWeekly`，条件 `weeklyEnabled`（默认 true）+ 距上次 `≥ weeklyEveryDays`（默认 7）天。上次日期取 `state.lastWeeklyDay`，丢了就回落到磁盘上最新一份 `weekly/*.md`。第一次运行没有上周记录，因此第一次日更就会生成一份。
+- 文件：`weekly/<YYYY-MM-DD>.md`，用日期而不是 ISO 周号，跨年不会歧义。
+- 内容全部本地计算、**不调模型**：
+  1. 本周变化：读 `logs/changes-*.jsonl` 最近 `weeklyEveryDays` 天，按 新增/合并/作废/推翻 统计；`facts` 与 `lessons` 才计入这四个数字，每条带层名与来源（自动/人），各列最多 10 条。
+  2. 自述：本层（persona）的晋升/降级/推翻。为此 `applyPersonaSuggestions` 现在返回 `changes[]`，在移动发生的地方记录，而不是事后比对两份文档。
+  3. 画像：版本 vA → vB（vA 取窗口内最早一次 run 的 profile.version，vB 取当前 `profile.md`），本周新增/合并来自 `state.runs`，再列当前各分区条数。
+  4. 未完成事项：读最近 7 天日报 `## 延续待办`，相似度 ≥0.8 合并（保留先见到的措辞），按出现天数降序，最多 10 条。
+- `GET /persona-memory/weekly?days=7`：返回最新一份的 markdown 与 `{date, summary}`；没有周报返回 `date:null, markdown:''` 的空态，不报 500。
+- 面板：「记忆变化」下面新增「本周」块——日期 + 四项数字 + 「展开全文」；没有周报显示「本周还没生成（每周第一次日更后出现）」。
+- 边界：周报与延续待办都**不进提示词**，注入顺序与预算不变；`documentsPayload` 里带一份周报视图供轮询。
+
+**顺带补的记录**：`logs/changes-*.jsonl` 增加 `source`（auto/human），并开始记录人从设置页做的 新增/作废/替换 与自述升降，周报才能按「自动/人」分列。旧行没有 `source` 时按 auto 读。
+
+**配置与状态**：`weeklyEnabled`、`weeklyEveryDays` 进 config 与设置页（带中文说明）；`state.json` 增加 `lastWeeklyDay`，`loadState` 与 `runOnce` 都保留它。
+
+**验证**：`node test/run.mjs` 112 项。新增 4 组（影子硬规则与落盘/失败降级/周报统计与延续待办去重/注入不变），并扩展既有路由测试（`/weekly` 空态与有数据、405/403）和面板测试（「本周」空态、有数据、展开全文）。
