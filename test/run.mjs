@@ -21,11 +21,13 @@ import {
   emptyLessons,
   formatDailyLesson,
   LESSON_LIMITS,
+  lessonsForScope,
   lessonsStats,
   matchTriggerHits,
   matchesTrigger,
   parseDailyLessons,
   parseLessons,
+  pickMethodologyVictim,
   renderLessons,
   renderLessonsInjection,
   renderLessonsInjectionDetailed,
@@ -3063,6 +3065,291 @@ ok('lessons: generated triggers land on the continuation line, array or comma st
   const merged = applyLessonSuggestions(emptyLessons(), parsed, { date: '2026-12-05', autonomyRules: true })
   assert.ok(merged.text.includes('  [触发] 注入顺序, 预算'))
   assert.ok(merged.text.includes('  [触发] 构建, 客户端'))
+})
+
+// ── lessons: [类型 方法论] and automatic promotion ────────────────────────────
+
+/** 25 条互不相似的经验，刚好填满 `## 时效经验`，用来测满池替换。 */
+const FULL_POOL_EXPERIENCES = [
+  '先看宿主版本再决定用哪个 API',
+  'PowerShell 写 json 会带 BOM',
+  '客户端 bundle 不消费 ui-settings',
+  '日报的证据 token 要先规范化',
+  '沙箱拒绝的路径先看 ACL',
+  '改完注入顺序要跑一遍预算测试',
+  '长会话要先算 token 再决定是否 fork',
+  'Windows 上命名管道会被沙箱拦截',
+  '迁移前先量一下画像文件的体积',
+  '冲突检测只看同主题的条目',
+  '面板数字要从同一个渲染函数取',
+  '备份文件按时间倒序列出',
+  '归因前先看进程的启动时间',
+  '端口变了要重新确认 GUI 地址',
+  '插件重载后先看 loaded 版本行',
+  '失败的运行不会自动重试',
+  '教训池满时新经验只留在日报',
+  '手动运行会写入 lastRunDay',
+  '时区按本地墙钟算定时点',
+  '槽位判断用严格大于避免重复触发',
+  '阈值线配置走 markline 字段',
+  'identity 块只从画像派生',
+  '身份块永远不进提示',
+  '稳定偏好分区最多显示三条',
+  '被钉住的条目不会被自动合并',
+]
+
+ok('lessons: [类型 方法论] round-trips and old rows still parse as plain experience', () => {
+  const anchor = { date: '2026-12-05', session: 'session-aaaa1111', note: '两次都栽在注入顺序上' }
+  const merged = applyLessonSuggestions(emptyLessons(), [
+    { section: 'exp', text: '改注入顺序前先跑预算测试', scope: '全局', triggers: ['注入顺序'], method: true, anchor },
+  ], { date: '2026-12-05' })
+  assert.strictEqual(merged.added, 1, merged.error)
+  assert.ok(merged.text.includes('  [类型 方法论]'), merged.text)
+  const parsed = parseLessons(merged.text)
+  assert.strictEqual(parsed.get('exp')[0].method, true, 'the continuation line is read back')
+  assert.deepStrictEqual(parsed.get('exp')[0].triggers, ['注入顺序'], 'type and trigger continuations coexist')
+  assert.deepStrictEqual(parseLessons(renderLessons(parsed)), parsed, 'methodology survives parse → render → parse')
+  const described = describeLessons(merged.text).find((section) => section.key === 'exp')
+  assert.strictEqual(described.entries[0].method, true, 'the panel payload carries the flag')
+
+  // 续行顺序相反也认：手写文档完全可能先写 [触发]。
+  const reversed = [
+    '## 铁律', '',
+    '## 时效经验', '',
+    '- [exp-1] [作用域 全局] [来源 自动] [确认 2026-12-05] 改注入顺序前先跑预算测试',
+    '  [触发] 注入顺序',
+    '  [类型 方法论]',
+    '', '## 已作废', '',
+  ].join('\n')
+  const reversedEntry = parseLessons(reversed).get('exp')[0]
+  assert.strictEqual(reversedEntry.method, true)
+  assert.deepStrictEqual(reversedEntry.triggers, ['注入顺序'])
+
+  // 旧条目：没有续行 = 普通经验，渲染时不会被补上一行。
+  const legacy = [
+    '## 铁律', '',
+    '## 时效经验', '',
+    '- [exp-7] [作用域 全局] 旧经验（锚点：2026-01-02/session-b · y）',
+    '', '## 已作废', '',
+  ].join('\n')
+  const legacyEntry = parseLessons(legacy).get('exp')[0]
+  assert.strictEqual(legacyEntry.method, false)
+  assert.ok(!renderLessons(legacy).includes('[类型 方法论]'), 'an old row is not relabelled')
+})
+
+ok('lessons: a method suggestion goes live at once with [来源 自动]', () => {
+  const parsed = parseLessonSuggestions({
+    add: [
+      { section: 'exp', text: '权限问题重复出现时先核对来源', scope: '全局', method: true, anchor: '2026-12-05/session-a · 第三次踩权限' },
+      { section: 'exp', text: '跨项目升级依赖前先跑一遍测试', scope: '全局', kind: 'methodology', anchor: '2026-12-05/session-a · 又踩了' },
+      { section: 'exp', text: '这次只踩了一次的具体教训', scope: '全局' },
+    ],
+  }, '2026-12-05')
+  assert.deepStrictEqual(parsed.map((row) => row.method), [true, true, false], 'method:true and kind:methodology are both accepted')
+
+  const merged = applyLessonSuggestions(emptyLessons(), parsed, { date: '2026-12-05' })
+  assert.strictEqual(merged.pending, 0, 'a methodology never waits for approval')
+  assert.strictEqual(merged.added, 3)
+  assert.ok(!merged.text.includes('[待确认]'), 'no pending marker anywhere')
+  assert.ok(merged.text.includes('  [类型 方法论]'))
+  assert.ok(merged.text.includes('[来源 自动]'))
+  assert.strictEqual(parseLessons(merged.text).get('exp').filter((entry) => entry.method === true).length, 2)
+  const promotes = merged.changes.filter((change) => change.action === 'promote')
+  assert.strictEqual(promotes.length, 2, 'each promotion is its own change row')
+  assert.ok(promotes[0].note.includes('锚点：2026-12-05/session-a'), promotes[0].note)
+
+  // 走真实的 changes 写入路径，确认 layer/action 在这条链路上也成立。
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-method-changes-'))
+  const paths = { root }
+  for (const change of merged.changes) appendChange(paths, { layer: 'lessons', at: Date.now(), ...change })
+  const rows = readChanges(paths, 1, new Date())
+  assert.strictEqual(rows.length, 3)
+  assert.ok(rows.every((row) => row.layer === 'lessons'))
+  assert.deepStrictEqual(rows.map((row) => row.action).sort(), ['add', 'promote', 'promote'])
+})
+
+ok('lessons: rule proposals keep their old behaviour when the model adds method', () => {
+  const anchor = { date: '2026-12-07', session: 'session-aaaa1111', note: '差点带出密钥' }
+  // 没开 autonomy：铁律仍然只排队，method 不能让它绕过确认。
+  const pending = applyLessonSuggestions(emptyLessons(), [
+    { section: 'rule', text: '发布前先看一遍 diff 里的密钥。', scope: '全局', method: true, anchor },
+  ], { date: '2026-12-07' })
+  assert.strictEqual(pending.added, 0)
+  assert.strictEqual(pending.pending, 1)
+  const queued = parseLessons(pending.text).get('rule')[0]
+  assert.strictEqual(queued.pending, true)
+  assert.strictEqual(queued.method, false)
+  assert.ok(!pending.text.includes('[类型 方法论]'), 'method never leaks onto a rule')
+
+  // 开 autonomy：铁律照旧自动生效；满 10 条后第 11 条仍然只排队、不替换。
+  const ruleTexts = [
+    '先跑测试再重启。', '先看日志再猜原因。', '删文件前确认绝对路径。', '改配置前先备份。', '不确定时先问一句。',
+    '提交前先看 diff。', '重启前确认没有后台任务。', '用完把环境恢复原状。', '不要改用户的数据文件。', '先复现再修。',
+  ]
+  let text = emptyLessons()
+  for (const sentence of ruleTexts) {
+    const result = applyLessonSuggestions(text, [{ section: 'rule', text: sentence, scope: '全局', anchor }], { date: '2026-12-07', autonomyRules: true })
+    assert.strictEqual(result.added, 1, `${sentence} -> ${result.error ?? 'not armed'}`)
+    assert.strictEqual(result.changes[0].action, 'add', 'a rule still logs add, not promote')
+    text = result.text
+  }
+  assert.strictEqual(parseLessons(text).get('rule').filter((entry) => entry.pending !== true).length, LESSON_LIMITS.rule)
+  const eleventh = applyLessonSuggestions(text, [{ section: 'rule', text: '第 11 条：先确认再动手。', scope: '全局', anchor }], { date: '2026-12-07', autonomyRules: true })
+  assert.strictEqual(eleventh.added, 0)
+  assert.strictEqual(eleventh.pending, 1)
+  assert.strictEqual(parseLessons(eleventh.text).get('rule').filter((entry) => entry.pending !== true).length, LESSON_LIMITS.rule, 'nothing is displaced')
+})
+
+ok('lessons: a full pool replaces only the oldest automatic methodology', () => {
+  let text = emptyLessons()
+  FULL_POOL_EXPERIENCES.forEach((sentence, index) => {
+    const day = `2026-01-${String(index + 1).padStart(2, '0')}`
+    const result = applyLessonSuggestions(text, [{
+      section: 'exp', text: sentence, scope: '全局', method: true,
+      anchor: { date: day, session: 'session-a', note: `第 ${index + 1} 次同类问题` },
+    }], { date: day })
+    assert.strictEqual(result.added, 1, result.error)
+    text = result.text
+  })
+  assert.strictEqual(parseLessons(text).get('exp').length, LESSON_LIMITS.exp, 'the fixture fills the pool exactly')
+  assert.strictEqual(parseLessons(text).get('archive').length, 0)
+
+  const before = parseLessons(text)
+  const next = applyLessonSuggestions(text, [{
+    section: 'exp', text: '先写出最小复现再动实现', scope: '全局', method: true,
+    anchor: { date: '2026-02-14', session: 'session-b', note: '第 26 次同类问题' },
+  }], { date: '2026-02-14' })
+  assert.strictEqual(next.added, 1, next.error)
+  assert.strictEqual(next.archived, 1)
+  const after = parseLessons(next.text)
+  assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp, 'the pool stays at its cap')
+  assert.strictEqual(after.get('archive').length, 1)
+  // 最近确认日最早的那条先走（近似「最久未命中」）。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-1')
+  assert.strictEqual(after.get('archive')[0].method, true, 'the archive keeps the methodology marker')
+  assert.ok(after.get('archive')[0].invalidReason.includes('满池替换：被 exp-26 取代'), after.get('archive')[0].invalidReason)
+  const added = after.get('exp').find((entry) => entry.id === 'exp-26')
+  assert.ok(added !== undefined && added.method === true, 'the new methodology took the freed slot')
+  assert.deepStrictEqual(next.changes.map((change) => change.action), ['archive', 'promote'])
+  assert.ok(next.changes[0].note.includes('满池替换：被 exp-26 取代'))
+  assert.ok(next.changes[1].note.includes('锚点：2026-02-14/session-b'))
+
+  // changes 文件里必须同时留下作废和晋升两条。
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-method-pool-'))
+  const paths = { root }
+  for (const change of next.changes) appendChange(paths, { layer: 'lessons', at: Date.now(), ...change })
+  const rows = readChanges(paths, 1, new Date())
+  assert.deepStrictEqual(rows.map((row) => row.action).sort(), ['archive', 'promote'])
+  assert.ok(rows.every((row) => row.layer === 'lessons'))
+  assert.deepStrictEqual(assertAppendOnly(text, next.text), [], 'only the victim moved to the archive')
+  assert.strictEqual(parseLessons(next.text).get('exp').filter((entry) => entry.id === before.get('exp')[0].id).length, 0)
+})
+
+ok('lessons: an automatic methodology never displaces a human entry', () => {
+  let text = emptyLessons()
+  for (const sentence of FULL_POOL_EXPERIENCES) {
+    const added = addManualLesson(text, { section: 'exp', text: sentence, scope: '全局' }, { date: '2026-01-10' })
+    assert.strictEqual(added.changed, true, added.error)
+    text = added.text
+  }
+  assert.strictEqual(parseLessons(text).get('exp').length, LESSON_LIMITS.exp)
+
+  const skipped = applyLessonSuggestions(text, [{
+    section: 'exp', text: '新的自动方法论：先量化再优化', scope: '全局', method: true,
+  }], { date: '2026-02-14' })
+  assert.strictEqual(skipped.changed, false)
+  assert.strictEqual(skipped.dropped, 1)
+  assert.strictEqual(skipped.text, text, 'nothing at all is written')
+  assert.ok(skipped.notes.includes('methodology: pool full, no auto candidate, skipped'), skipped.notes.join('|'))
+  const state = parseLessons(skipped.text)
+  assert.strictEqual(state.get('exp').length, LESSON_LIMITS.exp)
+  assert.ok(state.get('exp').every((entry) => entry.method === false && entry.source === 'human'), 'every human row is untouched')
+  assert.strictEqual(state.get('archive').length, 0)
+  assert.deepStrictEqual(assertAppendOnly(text, skipped.text), [])
+  // 显式证明选择器不会挑人写条目。
+  assert.strictEqual(pickMethodologyVictim(state.get('exp')), undefined)
+})
+
+ok('lessons: a human veto retires a methodology and it stops being injected', () => {
+  const anchor = { date: '2026-12-07', session: 'session-a', note: '第三次踩权限' }
+  const merged = applyLessonSuggestions(emptyLessons(), [{
+    section: 'exp', text: '权限问题重复出现时先核对来源', scope: '全局', method: true, triggers: ['权限'], anchor,
+  }], { date: '2026-12-07' })
+  const id = parseLessons(merged.text).get('exp')[0].id
+  const context = { cwd: 'D:\\work\\alpha', tags: ['权限'] }
+  assert.ok(renderLessonsInjection(merged.text, 2000, { cwd: 'D:\\work\\alpha', context }).includes('权限问题重复出现时先核对来源'))
+
+  const vetoed = archiveLesson(merged.text, id, '人工否决：这个做法不成立', { date: '2026-12-08' })
+  assert.strictEqual(vetoed.changed, true, vetoed.error)
+  const state = parseLessons(vetoed.text)
+  assert.strictEqual(state.get('exp').length, 0)
+  assert.strictEqual(state.get('archive')[0].id, id)
+  assert.strictEqual(state.get('archive')[0].method, true, 'the archive keeps the methodology marker')
+  assert.ok(!renderLessonsInjection(vetoed.text, 2000, { cwd: 'D:\\work\\alpha', context }).includes('权限问题重复出现时先核对来源'))
+  assert.ok(!lessonsForScope(vetoed.text, 'D:\\work\\alpha').rows.some((row) => row.id === id), 'an archived methodology is not a candidate')
+  assert.strictEqual(pickMethodologyVictim(state.get('exp')), undefined, 'and it never competes for replacement')
+
+  // invalidates 走同一条 exp-作废路径，对方法论同样生效。
+  const invalidated = applyLessonSuggestions(merged.text, [
+    { section: 'exp', invalidates: id, invalidReason: '三次验证都不成立' },
+  ], { date: '2026-12-08' })
+  assert.strictEqual(invalidated.archived, 1)
+  assert.strictEqual(parseLessons(invalidated.text).get('exp').length, 0)
+  assert.strictEqual(parseLessons(invalidated.text).get('archive')[0].invalidReason, '三次验证都不成立')
+})
+
+ok('lessons: invalidates cannot retire a human-written experience', () => {
+  const added = addManualLesson(emptyLessons(), { section: 'exp', text: '人写的经验：这个仓库要先构建客户端', scope: '全局' }, { date: '2026-12-07' })
+  assert.strictEqual(added.changed, true, added.error)
+  const id = parseLessons(added.text).get('exp')[0].id
+  assert.strictEqual(id, 'exp-1')
+
+  const attempted = applyLessonSuggestions(added.text, [
+    { section: 'exp', invalidates: id, invalidReason: '新观察说它不成立' },
+  ], { date: '2026-12-08' })
+  assert.strictEqual(attempted.changed, false, 'the document must not be rewritten')
+  assert.strictEqual(attempted.text, added.text, 'byte-identical to the original')
+  assert.strictEqual(attempted.dropped, 1)
+  assert.ok(
+    attempted.notes.includes('invalidates: exp-1 is human-written, skipped (human must veto)'),
+    attempted.notes.join('|'),
+  )
+  const state = parseLessons(attempted.text)
+  assert.strictEqual(state.get('exp').length, 1, 'the human row is still live')
+  assert.strictEqual(state.get('archive').length, 0, 'nothing was archived')
+  assert.deepStrictEqual(assertAppendOnly(added.text, attempted.text), [])
+
+  // 旧格式没有 [来源] 的条目按人处理：模型同样不能动。
+  const legacy = [
+    '## 铁律', '',
+    '## 时效经验', '',
+    '- [exp-7] [作用域 全局] 旧格式的人写经验（锚点：2026-12-05/session-b · y）',
+    '', '## 已作废', '',
+  ].join('\n')
+  const legacyAttempt = applyLessonSuggestions(legacy, [
+    { section: 'exp', invalidates: 'exp-7' },
+  ], { date: '2026-12-08' })
+  assert.strictEqual(legacyAttempt.text, legacy)
+  assert.ok(legacyAttempt.notes.includes('invalidates: exp-7 is human-written, skipped (human must veto)'), legacyAttempt.notes.join('|'))
+})
+
+ok('lessons: invalidates still retires an automatic experience', () => {
+  const merged = applyLessonSuggestions(emptyLessons(), [
+    { section: 'exp', text: '自动写入的经验：权限问题先核对来源', scope: '全局', method: true, anchor: { date: '2026-12-07', session: 'session-a', note: '第三次踩权限' } },
+  ], { date: '2026-12-07' })
+  const id = parseLessons(merged.text).get('exp')[0].id
+  const invalidated = applyLessonSuggestions(merged.text, [
+    { section: 'exp', invalidates: id, invalidReason: '三次验证都不成立' },
+  ], { date: '2026-12-08' })
+  assert.strictEqual(invalidated.changed, true)
+  assert.strictEqual(invalidated.archived, 1)
+  const state = parseLessons(invalidated.text)
+  assert.strictEqual(state.get('exp').length, 0)
+  assert.strictEqual(state.get('archive').length, 1)
+  assert.strictEqual(state.get('archive')[0].id, id)
+  assert.strictEqual(state.get('archive')[0].invalidReason, '三次验证都不成立')
+  assert.ok(!invalidated.notes.some((note) => note.includes('human-written')), 'an automatic row is not blocked')
+  assert.deepStrictEqual(invalidated.changes.map((change) => change.action), ['archive'])
 })
 
 // ── facts (stage 1: human-written, tool-retrieved) ────────────────────────────
