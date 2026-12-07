@@ -944,47 +944,112 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   rendered.length = 0
   elements.length = 0
   render({ type: component, props: { t: translate } })
-  assert.ok(rendered.some((text) => text.includes('沟通习惯')), 'renders the profile sections after loading')
-  assert.ok(rendered.some((text) => text.includes('喜欢先给结论')), 'renders a profile entry')
-  assert.ok(rendered.some((text) => text.includes('# 今天')), 'renders the latest daily note')
-
-  // Both documents fold to three rows; the user-locked list never folds, so its
-  // four rows are all on screen without an expander of its own.
   const rerender = () => {
     rendered.length = 0
     elements.length = 0
     render({ type: component, props: { t: translate } })
   }
-  const foldButtons = () => elements.filter((element) => element.type === 'button' && typeof element.props.children === 'string' && element.props.children.startsWith('展开全部'))
-  assert.strictEqual(foldButtons().length, 2, 'the profile style section and the persona candidate section each offer an expander')
-  assert.ok(!rendered.some((text) => text.includes('第四条应当被折叠')), 'row four is folded away')
-  assert.ok(!rendered.some((text) => text.includes('第五条也应当被折叠')), 'row five is folded away')
-  // persona folds the same way, and its pinned row is above the fold.
-  assert.ok(rendered.some((text) => text.includes('自述一')), 'the pinned persona row is visible')
-  assert.ok(!rendered.some((text) => text.includes('自述四被折起来')), 'persona row four is folded away')
-  assert.ok(!rendered.some((text) => text.includes('自述五被折起来')), 'persona row five is folded away')
-  assert.ok(rendered.some((text) => text.includes('不要用「您」')), 'the user-locked list is never folded')
-  assert.ok(rendered.some((text) => text.includes('引用要给出处')), 'all four locked rows render')
-  foldButtons()[0].props.onClick()
-  rerender()
-  assert.ok(rendered.some((text) => text.includes('第四条应当被折叠')), 'expanding shows the rest')
-  assert.ok(rendered.some((text) => text.includes('第五条也应当被折叠')))
-  const collapseButton = elements.find((element) => element.type === 'button' && element.props.children === '收起')
-  assert.ok(collapseButton !== undefined, 'the expander turns into a collapse button')
-  collapseButton.props.onClick()
-  rerender()
-  assert.ok(!rendered.some((text) => text.includes('第四条应当被折叠')), 'collapsing folds it back')
 
-  // The persona expander behaves the same way.
-  assert.strictEqual(foldButtons().length, 2)
-  foldButtons()[1].props.onClick()
+  // ── 默认状态：只有运行状态展开，其余分区都收成一行 ─────────────────────
+  // 分区标题本身就是折叠条：`标题 · n 条` + 右侧小三角，展开后才渲染条目。
+  const foldBars = () => elements.filter((element) => element.type === 'button' && element.props.className === 'pm-fold')
+  const foldBar = (key) => foldBars().find((element) => element.props['data-key'] === key)
+  const collapsedBars = () => foldBars().filter((element) => element.props['aria-expanded'] === 'false')
+  assert.strictEqual(foldBar('card:status').props['aria-expanded'], 'true', 'the run status is the one block open by default')
+  assert.ok(rendered.some((text) => text.includes('上次运行')), 'the status rows are rendered')
+  assert.strictEqual(foldBar('card:profile').props['aria-expanded'], 'false', 'every other block starts folded')
+  assert.ok(rendered.some((text) => text.includes('用户画像')), 'a folded block still shows its title')
+  assert.ok(!rendered.some((text) => text.includes('沟通习惯')), 'a folded block renders no section bars')
+  assert.ok(!rendered.some((text) => text.includes('喜欢先给结论')), 'a folded block renders no entries')
+  assert.ok(!rendered.some((text) => text.includes('教训只回答')), 'the lessons card is folded too')
+  assert.ok(!rendered.some((text) => text.includes('每轮对话注入系统提示的字符上限')), 'the settings form is folded too')
+  assert.ok(rendered.some((text) => text.includes('用户画像 · 12 条')), 'a folded block shows how much it holds')
+  assert.ok(rendered.some((text) => text.includes('教训 · 4 条')), 'the lessons count covers live rows only')
+  assert.ok(rendered.some((text) => text.includes('事实 · 2 条')), 'the facts count covers live rows only')
+
+  // 展开全部：循环点还没展开的折叠条，因为展开一层会露出下一层的分区。
+  const openAll = () => {
+    let guard = 0
+    while (collapsedBars().length > 0 && guard < 8) {
+      for (const bar of collapsedBars()) bar.props.onClick()
+      rerender()
+      guard += 1
+    }
+    assert.ok(guard < 8, 'every fold bar can be opened')
+  }
+  openAll()
+  assert.ok(rendered.some((text) => text.includes('沟通习惯 · 5 条')), 'the section bar carries the title and the count')
+  assert.ok(rendered.some((text) => text.includes('喜欢先给结论')), 'renders a profile entry once the section is open')
+  assert.ok(rendered.some((text) => text.includes('# 今天')), 'renders the latest daily note')
+
+  // ── 条目瘦身：一行正文（截断 + title 全文）+ 一行极简 meta ──────────────
+  const itemText = (text) => elements.find((element) => element.type === 'span' && element.props.className === 'pm-item-text' && element.props.title === text)
+  assert.ok(itemText('喜欢先给结论') !== undefined, 'the row text is one truncated line with the full text in title')
+  assert.ok(rendered.some((text) => text === '0.8 · 11-10'), 'the meta line keeps only confidence and the date')
+  assert.ok(!rendered.some((text) => text.includes('[style-1]')), 'the id never sits in the row')
+  assert.ok(!rendered.some((text) => text.includes('2026-11-10/s')), 'evidence never sits in the row')
+  // 详情：id / 证据 / 作用域 / 锚点收成一行，点了才出现。
+  const detailButton = (id) => elements.find((element) => element.type === 'button' && element.props.className === 'pm-link' && element.props['data-id'] === id)
+  assert.strictEqual(detailButton('style-1').props['aria-expanded'], 'false', 'details start closed')
+  detailButton('style-1').props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('style-1 · 2026-11-10/s')), '详情 shows id and evidence on one compact line')
+  assert.strictEqual(detailButton('style-1').props['aria-expanded'], 'true')
+  detailButton('style-1').props.onClick()
+  rerender()
+  assert.ok(!rendered.some((text) => text.includes('style-1 · 2026-11-10/s')), 'closing 详情 hides them again')
+
+  // ── 每行一个「⋯」：置顶 / 复制 id 在菜单里，IPC 字段名不变 ────────────
+  const dots = (id) => elements.find((element) => element.type === 'button' && element.props.className === 'pm-dots' && element.props['data-id'] === id)
+  // 浏览器给 onClick 一个事件对象；⋯ 用它阻止冒泡，避免被「点外部关闭」当场关掉。
+  const press = (element) => element.props.onClick({ stopPropagation: () => {} })
+  const menuItems = () => elements.filter((element) => element.type === 'button' && element.props.className === 'pm-menu-item').map((element) => element.props.children)
+  assert.strictEqual(dots('style-1').props['aria-expanded'], 'false', 'the menu starts closed')
+  press(dots('style-1'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['置顶', '复制 id'], 'one ⋯ carries every profile action')
+  const pinCalls = () => fetchCalls.filter((call) => call.url === '/persona-memory/pin')
+  assert.strictEqual(pinCalls().length, 0)
+  elements.find((element) => element.type === 'button' && element.props.className === 'pm-menu-item' && element.props.children === '置顶').props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.strictEqual(pinCalls().length, 1, 'pinning still goes through the same route')
+  assert.deepStrictEqual(JSON.parse(pinCalls()[0].body), { doc: 'profile', id: 'style-1', pinned: true }, 'the IPC body is unchanged')
+  rerender()
+  assert.deepStrictEqual(menuItems(), [], 'the popover closes after the action')
+
+  // ── 分区折叠：收起隐藏整段，再展开全部条目还在 ───────────────────────
+  const styleBar = () => foldBar('profile:style')
+  assert.strictEqual(styleBar().props['aria-expanded'], 'true', 'the section is open after 展开')
+  styleBar().props.onClick()
+  rerender()
+  assert.ok(!rendered.some((text) => text.includes('喜欢先给结论')), 'collapsing a section hides its rows')
+  assert.ok(rendered.some((text) => text.includes('沟通习惯 · 5 条')), 'the collapsed bar keeps the count')
+  styleBar().props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('第五条也应当被折叠')), 'expanding shows every row again, no preview cap')
+  // persona folds the same way, and its pinned row is above the others.
+  assert.ok(rendered.some((text) => text.includes('自述一')), 'the pinned persona row is visible')
+  const candBar = () => foldBar('persona:candidate')
+  candBar().props.onClick()
+  rerender()
+  assert.ok(!rendered.some((text) => text.includes('自述四被折起来')), 'persona rows hide with the section')
+  candBar().props.onClick()
   rerender()
   assert.ok(rendered.some((text) => text.includes('自述四被折起来')), 'persona expands too')
-  const personaCollapse = elements.filter((element) => element.type === 'button' && element.props.children === '收起').pop()
-  assert.ok(personaCollapse !== undefined)
-  personaCollapse.props.onClick()
-  rerender()
-  assert.ok(!rendered.some((text) => text.includes('自述四被折起来')), 'persona collapses too')
+  assert.ok(rendered.some((text) => text.includes('不要用「您」')), 'the user-locked list renders every row when open')
+  assert.ok(rendered.some((text) => text.includes('引用要给出处')), 'all four locked rows render')
+
+  // 画像排序：置顶最前，然后置信度降序，同置信度看最近确认日。
+  assert.deepStrictEqual(
+    clientExports.sortEntries([
+      { id: 'a', confidence: 0.5, lastVerified: '2026-12-01' },
+      { id: 'b', confidence: 0.9, lastVerified: '2026-01-01' },
+      { id: 'c', confidence: 0.9, lastVerified: '2026-12-05' },
+      { id: 'd', confidence: 0.1, lastVerified: '2026-12-05', pinned: true },
+    ]).map((entry) => entry.id),
+    ['d', 'c', 'b', 'a'],
+    'pinned first, then confidence, then the newest confirmation',
+  )
 
   // The identity block: five fields, its basis can be opened, and the count of
   // entries left below the threshold is shown.
@@ -1129,19 +1194,36 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   rerender()
   assert.ok(rendered.some((text) => text.includes('教训只回答')), 'the lessons card explains what it is for')
   assert.ok(rendered.some((text) => text.includes('连续 2 天可疑雷点空答')), 'shows the empty-answer streak')
-  assert.ok(rendered.some((text) => text.includes('待确认铁律 1 条')), 'shows how many rules wait for approval')
-  assert.ok(rendered.some((text) => text.includes('当前注入：2 条（约 60 字符）')), 'shows the injected count')
+  // 顶部状态改成 chips：四个数字各占一个标签，0 的不占位。
+  assert.ok(rendered.some((text) => text.includes('注入 2 条')), 'the injected count is a chip')
+  assert.ok(rendered.some((text) => text.includes('60 字符')), 'the character count is a chip')
+  assert.ok(rendered.some((text) => text.includes('待确认 1')), 'the pending count is a chip')
+  assert.ok(!rendered.some((text) => text.includes('未注入')), 'a chip with no data is not rendered at all')
+  assert.deepStrictEqual(
+    clientExports.injectionChips(translate, { count: 7, chars: 295, budgetSkipped: 22 }, 2),
+    ['注入 7 条', '295 字符', '未注入 22', '待确认 2'],
+    'the four chips are computed from the real numbers',
+  )
   assert.ok(rendered.some((text) => text.includes('另有 1 条属于别的工作区')), 'counts workspace rows that do not inject here')
   assert.ok(rendered.some((text) => text.includes('删文件前先确认绝对路径')), 'renders a rule verbatim')
   assert.ok(rendered.some((text) => text.includes('已作废')), 'shows the retired section')
-  assert.ok(rendered.some((text) => text.includes('环境已经变了')), 'shows why a row was retired')
   assert.ok(rendered.some((text) => text.includes('冲突')), 'the conflict mark is visible')
   assert.ok(rendered.some((text) => text.includes('待确认')), 'a pending rule says it is pending')
+  // 作废原因这类长尾解释收进「详情」，正文只留原句。
+  detailButton('exp-2').props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('环境已经变了')), '详情 explains why a row was retired')
+  detailButton('exp-2').props.onClick()
+  rerender()
+  // 铁律和时效经验走同一个条目渲染函数：正文一样，只有菜单项不同。
+  assert.ok(itemText('删文件前先确认绝对路径') !== undefined, 'a rule is one truncated line too')
   const lessonCalls = (name) => fetchCalls.filter((call) => call.url === `/persona-memory/lessons/${name}`)
   const lessonButton = (label) => elements.filter((element) => element.type === 'button' && element.props.children === label)
 
   // Approve: the only way a proposed rule can start being followed.
-  assert.ok(lessonButton('批准').length === 1, 'a pending rule offers approve')
+  press(dots('rule-3'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['批准', '替换', '否决', '复制 id'], 'a pending rule offers every lesson action in the menu')
   lessonButton('批准')[0].props.onClick()
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.strictEqual(lessonCalls('approve').length, 1)
@@ -1149,6 +1231,9 @@ ok('client bundle registers a settings section and renders the loaded panel', as
 
   // Retire: the confirm button stays disabled until a reason is typed, because
   // an archived lesson keeps its original text and needs a reason to stay readable.
+  rerender()
+  press(dots('rule-1'))
+  rerender()
   lessonButton('否决')[0].props.onClick()
   rerender()
   const reasonInput = elements.find((element) => element.type === 'input' && element.props.placeholder === '作废原因（必填）')
@@ -1163,6 +1248,9 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   assert.deepStrictEqual(JSON.parse(lessonCalls('reject')[0].body), { id: 'rule-1', reason: '不再适用' })
 
   // Replace: only rules offer it, and it still needs the second click.
+  rerender()
+  press(dots('rule-1'))
+  rerender()
   lessonButton('替换')[0].props.onClick()
   rerender()
   const replaceInput = elements.find((element) => element.type === 'input' && element.props.value === '删文件前先确认绝对路径')
@@ -1194,21 +1282,50 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   assert.ok(rendered.some((text) => text.includes('DSH 装在 D:\\deepseekharness。')), 'a fact is listed verbatim')
   assert.ok(rendered.some((text) => text.includes('验证: Test-Path "D:\\deepseekharness"')), 'the verify command is shown')
   assert.ok(rendered.some((text) => text.includes('可能过期')), 'a 180-day-old fact is marked, never hidden')
-  assert.ok(rendered.some((text) => text.includes('机器换了一台')), 'the retirement reason is visible')
-  assert.ok(rendered.some((text) => text.includes('确认 2026-01-01')), 'the confirmation date is shown per row')
+  // 作废原因与完整确认日都在「详情」里：行上只留 0.9 · 12-05。
+  detailButton('fact-3').props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('机器换了一台')), '详情 keeps the retirement reason')
+  detailButton('fact-3').props.onClick()
+  rerender()
+  detailButton('fact-2').props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('确认 2026-01-01')), '详情 keeps the full confirmation date')
+  detailButton('fact-2').props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text === '1 · 01-01'), 'the row meta stays short')
 
   const factCalls = (name) => fetchCalls.filter((call) => call.url === `/persona-memory/facts/${name}`)
   const factButton = (label) => elements.filter((element) => element.type === 'button' && element.props.children === label)
 
   // Confirm: the only way a fact stays fresh, and the model cannot do it.
-  assert.strictEqual(factButton('确认').length, 2, 'each live fact offers confirm')
+  press(dots('fact-1'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['确认', '作废', '复制 id'], 'a live fact offers confirm and retire behind ⋯')
+  press(dots('fact-1'))
+  rerender()
+  press(dots('fact-2'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['确认', '作废', '复制 id'], 'each live fact offers the same menu')
+  press(dots('fact-2'))
+  rerender()
+  // 已作废的行没有任何可写动作，只剩「复制 id」。
+  press(dots('fact-3'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['复制 id'], 'the retired row offers no action')
+  press(dots('fact-3'))
+  rerender()
+  press(dots('fact-1'))
+  rerender()
   factButton('确认')[0].props.onClick()
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.strictEqual(factCalls('confirm').length, 1)
   assert.deepStrictEqual(JSON.parse(factCalls('confirm')[0].body), { id: 'fact-1' })
 
   // Retire: reason required, and the sentence itself is never edited.
-  assert.strictEqual(factButton('作废').length, 2, 'the retired row offers no action')
+  rerender()
+  press(dots('fact-1'))
+  rerender()
   factButton('作废')[0].props.onClick()
   rerender()
   const factReasonInputs = elements.filter((element) => element.type === 'input' && element.props.placeholder === '作废原因（必填）')
@@ -1278,6 +1395,69 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   globalThis.setInterval = realSetInterval
   delete globalThis.fetch
   delete globalThis.document
+  delete globalThis.window
+})
+
+ok('client row helpers: slim meta, compact details, chips that drop zeros', () => {
+  // The three formatting rules the scannable panel rests on. They are pure, so
+  // they are asserted without a DOM, a render or a fetch: the same functions the
+  // rows and the chip strip call.
+  const code = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  let entry
+  globalThis.window = { __ModuleLoader__: { load: (registered) => { entry = registered } } }
+  new Function('window', code)(globalThis.window)
+  const noop = () => {}
+  const fakeRequire = (id) => {
+    if (id === 'react') {
+      return { useState: () => [null, noop], useEffect: noop, useMemo: (fn) => fn(), useCallback: (fn) => fn, useRef: () => ({ current: 0 }) }
+    }
+    if (id === 'react/jsx-runtime') return { jsx: () => ({}), jsxs: () => ({}) }
+    throw new Error(`unexpected require: ${id}`)
+  }
+  const client = entry.factory(fakeRequire)
+  const dictionaries = {}
+  client.apply({
+    locale: { bind: () => (key) => key, register: (ns, dicts) => { dictionaries[ns] = dicts } },
+    effect: (fn) => { fn() },
+    slots: { inject: (_name, factory) => factory(), register: () => noop },
+  })
+  const t = (key) => dictionaries['persona-memory'].zh[key] ?? key
+
+  // 第二行只放置信度和最近确认日；缺哪个就不显示哪个。
+  assert.strictEqual(client.entryMeta({ confidence: 0.9, lastVerified: '2026-12-05' }), '0.9 · 12-05')
+  assert.strictEqual(client.entryMeta({ confidence: 0.8, lastConfirmed: '2026-12-05' }), '0.8 · 12-05')
+  assert.strictEqual(client.entryMeta({ lastConfirmed: '2026-12-05' }), '12-05', 'no confidence, no dangling separator')
+  assert.strictEqual(client.entryMeta({ confidence: 0.9 }), '0.9')
+  assert.strictEqual(client.entryMeta({}), '', 'a row with neither shows no meta line at all')
+  assert.strictEqual(client.shortDate('2026-12-05'), '12-05')
+  assert.strictEqual(client.shortDate('口述'), '口述', 'an unparseable date is never invented')
+
+  // 详情：id · 作用域 · 日期/会话，就是需求里那一行的形状。
+  assert.strictEqual(
+    client.detailText({ id: 'pref-50', scope: '全局', anchor: { date: '2026-12-05', session: 'session-27643a2b' } }, t),
+    'pref-50 · 全局 · 2026-12-05/session-27643a2b',
+  )
+  assert.strictEqual(client.detailText({ id: 'style-1', evidence: '2026-11-10/s' }, t), 'style-1 · 2026-11-10/s')
+  assert.ok(client.detailText({ id: 'rule-9', anchorGone: true, anchor: { date: '2026-12-01' } }, t).includes('原条目已删除'), 'a vanished anchor is explained, not hidden')
+
+  // 顶部四个 chips：有数字才占位。
+  assert.deepStrictEqual(
+    client.injectionChips(t, { count: 7, chars: 295, budgetSkipped: 22 }, 2),
+    ['注入 7 条', '295 字符', '未注入 22', '待确认 2'],
+  )
+  assert.deepStrictEqual(client.injectionChips(t, { count: 0, chars: 0, budgetSkipped: 0 }, 0), [], 'no data, no chips')
+  assert.deepStrictEqual(client.injectionChips(t, { count: 2, chars: 60 }, 1), ['注入 2 条', '60 字符', '待确认 1'], 'a zero chip never renders')
+
+  // 画像排序：置顶最前，然后置信度降序，同置信度看最近确认日。
+  assert.deepStrictEqual(
+    client.sortEntries([
+      { id: 'a', confidence: 0.5, lastVerified: '2026-12-01' },
+      { id: 'b', confidence: 0.9, lastVerified: '2026-01-01' },
+      { id: 'c', confidence: 0.9, lastVerified: '2026-12-05' },
+      { id: 'd', confidence: 0.1, lastVerified: '2026-12-05', pinned: true },
+    ]).map((row) => row.id),
+    ['d', 'c', 'b', 'a'],
+  )
   delete globalThis.window
 })
 
