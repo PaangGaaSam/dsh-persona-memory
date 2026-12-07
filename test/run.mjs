@@ -712,6 +712,25 @@ ok('client bundle registers a settings section and renders the loaded panel', as
       return { type, props: props ?? {} }
     },
   }
+  // The lessons document lives as text, not as a frozen payload: the reject stub
+  // below replays the real writer when a veto is confirmed, so a render that
+  // follows the response sees the document the server would actually have written.
+  let lessonsText = (() => {
+    let text = emptyLessons()
+    text = addManualLesson(text, { section: 'rule', text: '删文件前先确认绝对路径', scope: '全局' }, { date: '2026-11-09' }).text
+    text = addManualLesson(text, { section: 'rule', text: '改完代码必须先跑测试再重启', scope: '全局' }, { date: '2026-11-09' }).text
+    text = addManualLesson(text, { section: 'exp', text: '改完代码不要跑测试，直接重启更快', scope: '全局' }, { date: '2026-11-09' }).text
+    text = addManualLesson(text, { section: 'exp', text: '这个仓库要先构建客户端', scope: 'D:\\repo-a' }, { date: '2026-11-09' }).text
+    text = addManualLesson(text, { section: 'exp', text: '写状态文件别用 Set-Content', scope: '全局' }, { date: '2026-11-09' }).text
+    text = archiveLesson(text, 'exp-2', '环境已经变了', { date: '2026-11-10' }).text
+    text = archiveLesson(text, 'exp-3', '已经改成自动写盘', { date: '2026-11-10' }).text
+    // One automatic methodology with [触发] keywords: the row must be readable as
+    // a methodology at a glance and its injection condition must live in 详情.
+    return applyLessonSuggestions(text, [
+      { section: 'rule', text: '覆盖文件前先备份', scope: '全局', anchor: { date: '2026-11-10', session: 'session-x', note: '改错配置' } },
+      { section: 'exp', text: '涉及权限的改动先用最小账号验证', scope: '全局', triggers: ['权限', '凭据'], method: true, anchor: { date: '2026-11-10', session: 'session-method', note: '第三次踩权限' } },
+    ], { date: '2026-11-10' }).text
+  })()
   const payload = {
     ok: true,
     status: {
@@ -786,24 +805,13 @@ ok('client bundle registers a settings section and renders the loaded panel', as
     personaIsDue: false,
     daily: { date: '2026-11-10', text: '# 今天\n- 完成 v0.2' },
     // The lessons card: two active rules (one conflicting with an experience),
-    // one 待确认 rule, two active experiences, two retired rows. Nothing here
-    // folds except the archive, which is exactly what the page must show.
+    // one 待确认 rule, one plain experience, one methodology with [触发]
+    // keywords, two retired rows. Nothing here folds except the archive, which
+    // is exactly what the page must show.
     lessons: {
-      text: '',
-      sections: describeLessons((() => {
-        let text = emptyLessons()
-        text = addManualLesson(text, { section: 'rule', text: '删文件前先确认绝对路径', scope: '全局' }, { date: '2026-11-09' }).text
-        text = addManualLesson(text, { section: 'rule', text: '改完代码必须先跑测试再重启', scope: '全局' }, { date: '2026-11-09' }).text
-        text = addManualLesson(text, { section: 'exp', text: '改完代码不要跑测试，直接重启更快', scope: '全局' }, { date: '2026-11-09' }).text
-        text = addManualLesson(text, { section: 'exp', text: '这个仓库要先构建客户端', scope: 'D:\\repo-a' }, { date: '2026-11-09' }).text
-        text = addManualLesson(text, { section: 'exp', text: '写状态文件别用 Set-Content', scope: '全局' }, { date: '2026-11-09' }).text
-        text = archiveLesson(text, 'exp-2', '环境已经变了', { date: '2026-11-10' }).text
-        text = archiveLesson(text, 'exp-3', '已经改成自动写盘', { date: '2026-11-10' }).text
-        return applyLessonSuggestions(text, [
-          { section: 'rule', text: '覆盖文件前先备份', scope: '全局', anchor: { date: '2026-11-10', session: 'session-x', note: '改错配置' } },
-        ], { date: '2026-11-10' }).text
-      })(), {}),
-      stats: { counts: { rule: 2, exp: 1, archive: 2 }, pending: 1, conflicts: 2 },
+      text: lessonsText,
+      sections: describeLessons(lessonsText, {}),
+      stats: { counts: { rule: 2, exp: 2, archive: 2 }, pending: 1, conflicts: 2 },
       injected: { enabled: true, count: 2, chars: 60, skipped: 1, conflicts: 2 },
       emptyDays: 2,
     },
@@ -831,6 +839,10 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   // pumped exactly where the browser does one (between two awaits of `save()`).
   let holdStatus = false
   let releaseStatus = null
+  // A veto normally lands in the document (the route archives the row and the
+  // response carries the whole payload). One test flips this to prove the panel
+  // says so out loud and leaves the row alone when the write fails.
+  let rejectFails = false
   const modelsPayload = {
     ok: true,
     providers: [{ id: 'deepseek-account', name: 'DeepSeek' }],
@@ -854,6 +866,25 @@ ok('client bundle registers a settings section and renders the loaded panel', as
         status: { ...currentPayload.status, schedule: values.schedule, config: { ...currentPayload.status.config, values } },
       }
       return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, values, defaults: currentPayload.status.config.defaults }) }
+    }
+    // A confirmed veto goes through the real writer and replaces the payload, the
+    // same way every other write route does: the row must vanish from 生效 and
+    // show up in 已作废 without a reload.
+    if (method === 'POST' && String(url).endsWith('/persona-memory/lessons/reject')) {
+      const body = JSON.parse(init.body)
+      if (rejectFails) {
+        rejectFails = false
+        return { ok: false, status: 400, text: async () => JSON.stringify({ ok: false, error: '写盘失败（测试）' }) }
+      }
+      const archived = archiveLesson(lessonsText, body.id, body.reason, { date: '2026-11-12' })
+      if (archived.changed === true) {
+        lessonsText = archived.text
+        currentPayload = {
+          ...currentPayload,
+          lessons: { ...currentPayload.lessons, text: lessonsText, sections: describeLessons(lessonsText, {}) },
+        }
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(currentPayload) }
     }
     if (holdStatus && String(url).endsWith('/persona-memory/status')) {
       holdStatus = false
@@ -965,7 +996,7 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   assert.ok(!rendered.some((text) => text.includes('教训只回答')), 'the lessons card is folded too')
   assert.ok(!rendered.some((text) => text.includes('每轮对话注入系统提示的字符上限')), 'the settings form is folded too')
   assert.ok(rendered.some((text) => text.includes('用户画像 · 12 条')), 'a folded block shows how much it holds')
-  assert.ok(rendered.some((text) => text.includes('教训 · 4 条')), 'the lessons count covers live rows only')
+  assert.ok(rendered.some((text) => text.includes('教训 · 5 条')), 'the lessons count covers live rows only')
   assert.ok(rendered.some((text) => text.includes('事实 · 2 条')), 'the facts count covers live rows only')
 
   // 展开全部：循环点还没展开的折叠条，因为展开一层会露出下一层的分区。
@@ -1247,21 +1278,28 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.strictEqual(lessonCalls('reject').length, 1)
   assert.deepStrictEqual(JSON.parse(lessonCalls('reject')[0].body), { id: 'rule-1', reason: '不再适用' })
-
-  // Replace: only rules offer it, and it still needs the second click.
+  // The response carries the whole payload: the row leaves 铁律 and shows up in
+  // 已作废 in the same render, so the user does not have to reload to see it.
   rerender()
-  press(dots('rule-1'))
+  assert.ok(rendered.some((text) => text.includes('已作废，原文留在「已作废」里。')), 'a successful veto is visible')
+  assert.ok(rendered.some((text) => text.includes('铁律 · 2 条')), 'the retired rule no longer counts as a rule')
+  assert.ok(rendered.some((text) => text.includes('已作废 · 3 条')), 'and it is counted in 已作废')
+
+  // Replace: only rules offer it, and it still needs the second click. rule-1 is
+  // retired by now, so the second rule is the one being rewritten.
+  rerender()
+  press(dots('rule-2'))
   rerender()
   lessonButton('替换')[0].props.onClick()
   rerender()
-  const replaceInput = elements.find((element) => element.type === 'input' && element.props.value === '删文件前先确认绝对路径')
+  const replaceInput = elements.find((element) => element.type === 'input' && element.props.value === '改完代码必须先跑测试再重启')
   assert.ok(replaceInput !== undefined, 'replace starts from the current wording')
-  replaceInput.props.onChange({ target: { value: '删文件前先打印解析后的绝对路径' } })
+  replaceInput.props.onChange({ target: { value: '改完代码先跑测试，再重启进程' } })
   rerender()
   elements.find((element) => element.type === 'button' && element.props.children === '确认替换').props.onClick()
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.strictEqual(lessonCalls('replace').length, 1)
-  assert.deepStrictEqual(JSON.parse(lessonCalls('replace')[0].body), { id: 'rule-1', text: '删文件前先打印解析后的绝对路径' })
+  assert.deepStrictEqual(JSON.parse(lessonCalls('replace')[0].body), { id: 'rule-2', text: '改完代码先跑测试，再重启进程' })
 
   // Manual add: the page posts the sentence, the section and an optional scope.
   const addInput = elements.find((element) => element.type === 'input' && element.props.placeholder === '下次具体改哪一步（一句可执行动作）')
@@ -1274,6 +1312,129 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.strictEqual(lessonCalls('add').length, 1)
   assert.deepStrictEqual(JSON.parse(lessonCalls('add')[0].body), { section: 'rule', text: '先看日志再猜原因', scope: '' })
+
+  // ── 方法论：一眼认出来，详情里能看到 [触发] ───────────────────────────
+  const METHOD_TEXT = '涉及权限的改动先用最小账号验证'
+  const PLAIN_TEXT = '改完代码不要跑测试，直接重启更快'
+  // 徽标紧跟在正文 span 后面（同一个 .pm-item-line），所以按元素顺序取就行。
+  const badgesAfter = (text) => {
+    const index = elements.findIndex((element) => element.type === 'span' && element.props.className === 'pm-item-text' && element.props.title === text)
+    const out = []
+    for (let cursor = index + 1; index >= 0 && cursor < elements.length; cursor += 1) {
+      if (elements[cursor].props?.className !== 'pm-badge') break
+      out.push(elements[cursor].props.children)
+    }
+    return out
+  }
+  assert.ok(badgesAfter(METHOD_TEXT).includes('方法论'), 'a methodology row carries the badge')
+  assert.ok(!badgesAfter(PLAIN_TEXT).includes('方法论'), 'a plain experience carries no methodology badge')
+  // 人写的普通经验也不能被模型动，但人可以否决它：权限按「谁在操作」分，不按
+  // 条目是谁写的分。exp-1 来自 addManualLesson，来源徽标就是「人」。
+  assert.ok(badgesAfter(PLAIN_TEXT).includes('人'), 'the plain row really is human-written')
+  // 详情行的形状：方法论 / 触发词 / id / 作用域 / 锚点 / 确认日。
+  assert.strictEqual(
+    clientExports.detailText({
+      id: 'exp-4',
+      method: true,
+      triggers: ['权限', '凭据'],
+      scope: '全局',
+      anchor: { date: '2026-11-10', session: 'session-method' },
+      lastConfirmed: '2026-11-10',
+    }, translate),
+    '方法论 · 触发: 权限, 凭据 · exp-4 · 全局 · 2026-11-10/session-method · 确认 2026-11-10',
+  )
+  detailButton('exp-4').props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('触发: 权限, 凭据')), 'opening 详情 shows the [触发] keywords')
+  detailButton('exp-4').props.onClick()
+  rerender()
+
+  // 三类生效条目的菜单：铁律才有多余的批准/替换，其余只要能作废和复制。
+  press(dots('exp-4'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['否决', '复制 id'], 'a live methodology offers veto and copy only')
+  press(dots('exp-4'))
+  rerender()
+  press(dots('exp-1'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['否决', '复制 id'], 'a human-written experience offers veto and copy too')
+  press(dots('exp-1'))
+  rerender()
+
+  // 筛选是纯前端投影：切一层不发请求，切回来条目原样还在。
+  const callsBeforeFilter = fetchCalls.length
+  lessonButton('仅方法论')[0].props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes(METHOD_TEXT)), '仅方法论 keeps the methodology row')
+  assert.ok(!rendered.some((text) => text.includes(PLAIN_TEXT)), '仅方法论 hides the plain experience')
+  assert.ok(!rendered.some((text) => text.includes('改完代码必须先跑测试再重启')), '仅方法论 hides rules')
+  assert.ok(rendered.some((text) => text.includes('时效经验 · 1/2 条')), 'the bar shows matched/total while filtering')
+  lessonButton('仅铁律')[0].props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('改完代码必须先跑测试再重启')), '仅铁律 keeps the rules')
+  assert.ok(rendered.some((text) => text.includes('删文件前先确认绝对路径')), '仅铁律 keeps retired rules too')
+  assert.ok(!rendered.some((text) => text.includes(METHOD_TEXT)), '仅铁律 hides the experiences')
+  lessonButton('全部')[0].props.onClick()
+  rerender()
+  assert.strictEqual(fetchCalls.length, callsBeforeFilter, 'filtering never calls the server')
+  assert.ok(rendered.some((text) => text.includes(METHOD_TEXT)) && rendered.some((text) => text.includes(PLAIN_TEXT)), '全部 restores every row')
+
+  // ── 否决方法论：二次确认 → lessons/reject → 从生效消失、进已作废 ──────
+  const rejectCalls = () => fetchCalls.filter((call) => call.url === '/persona-memory/lessons/reject')
+  const rejectsBefore = rejectCalls().length
+  press(dots('exp-4'))
+  rerender()
+  lessonButton('否决')[0].props.onClick()
+  rerender()
+  const methodReason = elements.find((element) => element.type === 'input' && element.props.placeholder === '作废原因（必填）')
+  assert.ok(methodReason !== undefined, 'vetoing a methodology asks for a reason')
+  const confirmVeto = () => elements.find((element) => element.type === 'button' && element.props.children === '确认否决')
+  assert.strictEqual(confirmVeto().props.disabled, true, 'no reason, no veto')
+  methodReason.props.onChange({ target: { value: '这条方法论不成立' } })
+  rerender()
+  confirmVeto().props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.strictEqual(rejectCalls().length, rejectsBefore + 1, 'the veto goes through lessons/reject')
+  const lastReject = rejectCalls()[rejectCalls().length - 1]
+  assert.deepStrictEqual(JSON.parse(lastReject.body), { id: 'exp-4', reason: '这条方法论不成立' })
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('已作废，原文留在「已作废」里。')), 'the veto result is visible')
+  assert.ok(rendered.some((text) => text.includes('时效经验 · 1 条')), 'the row left 时效经验')
+  assert.ok(rendered.some((text) => text.includes('已作废 · 4 条')), 'and it is counted in 已作废')
+  assert.ok(itemText(METHOD_TEXT) !== undefined, 'the retired wording is still on the page')
+  assert.ok(!rendered.some((text) => text.includes('时效经验 · 1/2 条')), 'no filter suffix once 全部 is back')
+
+  // ── 失败路径：请求被拒 → 可见错误提示，条目仍然生效 ───────────────────
+  rejectFails = true
+  press(dots('exp-1'))
+  rerender()
+  lessonButton('否决')[0].props.onClick()
+  rerender()
+  const failReason = elements.find((element) => element.type === 'input' && element.props.placeholder === '作废原因（必填）')
+  failReason.props.onChange({ target: { value: '想撤但写盘失败' } })
+  rerender()
+  confirmVeto().props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('写盘失败（测试）')), 'a failed veto is reported on the page')
+  assert.ok(rendered.some((text) => text.includes('时效经验 · 1 条')), 'the row stays in force')
+  assert.ok(itemText(PLAIN_TEXT) !== undefined, 'the wording is untouched')
+  // A failed veto leaves its reason box open so the user can retry; close it so
+  // the following cards are not confused by a second 作废原因输入框.
+  elements.find((element) => element.type === 'button' && element.props.children === '取消').props.onClick()
+  rerender()
+
+  // ── 已作废的行：只剩「复制 id」，没有否决 ─────────────────────────────
+  press(dots('exp-4'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['复制 id'], 'a retired methodology offers no veto')
+  press(dots('exp-4'))
+  rerender()
+  press(dots('rule-1'))
+  rerender()
+  assert.deepStrictEqual(menuItems(), ['复制 id'], 'a retired rule offers no veto either')
+  press(dots('rule-1'))
+  rerender()
 
   // ── facts: human-written, never injected ──────────────────────────────────
   // The card must say out loud that it is not part of the prompt, otherwise a
