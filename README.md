@@ -125,6 +125,30 @@ Lessons arrive through three entries:
 
 Scope v1 has two tiers only: **the current workspace (cwd)** and **global**. A lesson for another worktree never reaches this workspace's prompt. Each lesson also carries an anchor (date / session / the daily sentence); if that daily entry is deleted the lesson is kept and the panel shows the anchor as 「（原条目已删除）」.
 
+## Trigger conditions and on-demand injection (v0.5.0)
+
+A time-scoped lesson can carry a continuation line `[触发] injection order, budget test`. At injection time only entries whose triggers match the current context (workspace path, today's daily-note title and tags) reach the prompt; rules (铁律) have no triggers and are always injected. When no usable context exists the filter **degrades to injecting everything** (better to over-include than to silently drop), and the log says `degraded=no-context`. Kill switch: `triggerFilterEnabled` (default true). Log line: `lessons: injected N (triggered M, untagged K, budget-skipped S) filtered=X`.
+
+Why: a lesson pool of 25–30 entries has only a handful relevant to any given task; injecting all of them spends the budget on the irrelevant ones. Matching is keyword-only by design — injection runs while the system prompt is assembled, so the current user message is not available to it.
+
+## Methodology: the model promotes, the human only vetoes (v0.5.0)
+
+`[类型 方法论]` marks a cross-context practice. The model may write and promote these automatically; a human can only veto. When the 25-slot pool is full, a new automatic methodology replaces "automatic + methodology + least recently confirmed" (archived with the reason `满池替换：被 exp-N 取代`); **human-written entries are never touched**, and if there is no automatic candidate to replace, the new entry is skipped and logged.
+
+The model's `invalidates` is likewise limited to automatic entries: against a human-written one nothing is written, and the log records `invalidates: exp-3 is human-written, skipped (human must veto)`. Methodologies come from the nightly self-question and from the event log below; induction requires **at least two real events** as evidence — a single event is experience, not a methodology.
+
+## Event layer: the raw material for induction (v0.5.0)
+
+`events.jsonl`, append-only, one event per line: `{id, at, goal, situation, process, result, reason, refs, supersedes?}` with `result ∈ pending|accepted|rejected|partial`. The `event_record` tool lets the model file one when a task has a clear outcome; a missing goal, an invalid result, a non-pending result without a reason, or an empty process is refused with a Chinese error. Before writing, every old line is compared byte-for-byte — rewriting one throws.
+
+The point is not fast lookup but evidence for induction. Each night the digest reads events from the last `methodologyWindowDays` (default 7) that already have a result, asks the model for at most 3 candidate methodologies, and then decides in code: fewer than 2 distinct events, unknown ids, ≥0.85 similarity to an existing methodology, no triggers, or subjective wording — any of those drops the candidate.
+
+## Session index: incremental scanning across sessions (v0.5.0)
+
+`index.jsonl` holds one metadata row per session (**no transcript**): `sid / ws / date / title / chars / lastSeq / frames / scannedAt / size / mtime`. The digest reads the index first and compares file size + mtime; an unchanged session is reused without being decoded. Measured on this machine, 63 sessions / 60.6 MB: 5.6 s to build the index, 17 ms and zero decodes on the second pass.
+
+**The index is committed only after processing succeeds**: if stage 1 produced no card, or the daily note was not written, those sessions stay unindexed and are decoded again next round — one failed model call must never lose a session permanently. Sessions cut by `maxSessionsPerRun` are treated the same way. When a window contains nothing new, the digest logs `no sessions in window` and leaves the daily note untouched; that is incremental semantics, not a bug.
+
 ## The facts layer (looked up on demand, never injected)
 
 Lessons answer "what to do"; facts answer "what is": where it is installed, which version runs, how a path is laid out, what was decided back then. The two layers are deliberately opposite — lessons are injected every turn and must stay few and hard; facts **never enter the prompt** and are retrieved by keyword only when the model calls `facts_search`. A facts store can therefore keep growing while the per-turn prompt stays the same size.
@@ -166,6 +190,8 @@ The plugin ships a browser half (`dsh.client`) that registers a **Memory & perso
 The self-account card states **how many rows are actually injected** (and whether the injected block is empty). File and prompt are two different things: a full candidate section still injects nothing, so when it says "nothing is injected yet" the card also explains how much evidence is still missing — no need to read code or logs.
 
 Both the profile and self-account cards list **3 rows per section** by default (pinned first), with an "expand all (N)" row at the end; the user-locked section never folds. Order is pinned → last verified → confidence, so a hidden row can be pinned once expanded, and nothing becomes unreachable. Folding affects the panel only and **has nothing to do with how many rows are injected**.
+
+Since v0.5.0 the page is laid out to be scanned: every card and section is a one-line fold bar (Communication habits · 35 entries ▸, only the run status starts open), each entry is two lines - the text (truncated, full text on hover) plus a slim  .9 · 12-05 meta - and id, evidence, scope and anchor move into **Details**. Each row keeps a single ⋯ menu (pin / copy id / replace / veto) instead of a wall of buttons, and the lessons card has All / Methodology only / Rules only filters that run client-side. Four chips at the top (injected 7 295 chars 22 not injected 2 pending) replace the old paragraph of numbers.
 
 **Lessons** is its own card (not nested inside the profile): hard rules / timely lessons / retired, each row with its source (`[自动]` / `[人]`), scope, anchor and last confirmation date, plus `[冲突]` and "pending" marks. It supports adding by hand (choose rule or experience), retiring (a reason is required), replacing (rules only, two clicks), and "approve" appears only for pending rules. The card also shows the **streak of empty suspect answers**, the **number of pending rules** and **how many rows are injected** — the same numbers the prompt sees. It displays them; it never decides anything for you.
 
