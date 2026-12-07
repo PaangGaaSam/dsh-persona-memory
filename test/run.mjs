@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
-import { collectSessions, decodeSessionLog, parseSessionLog } from '../lib/collector.js'
+import { collectSessions, decodeSessionLog, parseSessionLog, readSessionFile, scanIncremental } from '../lib/collector.js'
 import { composeConfig, EDITABLE_KEYS, loadOverrides, publicConfig, saveOverrides } from '../lib/config.js'
 import { backupDocument, listHistory, restoreHistory } from '../lib/history.js'
 import { describeDocument, documentsPayload, personaInjection, readJsonBody, registerRoutes } from '../lib/http.js'
@@ -56,6 +56,7 @@ import { addManualFact, addAutoFact, archiveFact, assertFactsAppendOnly, confirm
 import { appendChange, describeChanges, readChanges, summarizeChanges } from '../lib/changes.js'
 import { appendEvent, assertEventsAppendOnly, emptyEvents, eventStats, nextEventId, parseEvents, readEvents, renderEventLine } from '../lib/events.js'
 import { appendHit, readHits } from '../lib/hits.js'
+import { assertIndexAppendOnly, commitIndex, indexStats, parseIndexLine, readIndex, renderIndexLine, upsertIndex } from '../lib/session-index.js'
 import { applyShadowCandidates, parseCandidates, shadowFile } from '../lib/shadow.js'
 import { buildWeekly, maybeWeekly, weeklyFile, weeklyIsDue } from '../lib/weekly.js'
 import { formatReport } from '../lib/report.js'
@@ -4451,6 +4452,479 @@ ok('events: a missing log reads as empty and the first append creates it', () =>
   assert.strictEqual(event.id, 'evt-1')
   assert.ok(fs.existsSync(paths.eventsFile))
   assert.strictEqual(fs.readFileSync(paths.eventsFile, 'utf8').split('\n').filter((line) => line.trim().length > 0).length, 1)
+})
+
+/** 造一个 DSH 会话日志：每条记录一帧（与宿主逐次追加的形态一致）。 */
+function writeIndexSession(sessionsRoot, { id, workspace = 'ws-fixture', cwd = 'D:\\work\\alpha', at = Date.now(), text = '帮我确认一下插件目录在哪', title = '' }) {
+  const dir = path.join(sessionsRoot, workspace, id)
+  fs.mkdirSync(dir, { recursive: true })
+  const lines = [
+    { type: 'session', time: at, data: { id, cwd, createdAt: at } },
+    ...(title.length > 0 ? [{ type: 'session/title', seq: 2, time: at, data: { title } }] : []),
+    { type: 'user/message', seq: 1, time: at, data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+    { type: 'assistant/message', seq: 3, time: at + 1, data: { message: { content: [{ type: 'text', text: '我先查一下。' }] } } },
+  ]
+  const buffer = Buffer.concat(lines.map((line) => zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(line)}\n`))))
+  const file = path.join(dir, 'session.v4.jsonl.zstd')
+  fs.writeFileSync(file, buffer)
+  return file
+}
+
+function indexEntry(overrides = {}) {
+  return {
+    sid: 'session-aaaa1111',
+    ws: 'default-workspace',
+    date: '2026-12-07',
+    title: '向量库科普入门',
+    chars: 4200,
+    lastSeq: 318,
+    frames: 1342,
+    scannedAt: '2026-12-07T09:30:00.000Z',
+    size: 12345,
+    mtime: 1765000000000,
+    ...overrides,
+  }
+}
+
+ok('session index: writes and reads back every field with a unique sid', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-index-'))
+  const paths = { root }
+  const first = indexEntry()
+  const second = indexEntry({ sid: 'session-bbbb2222', title: '第二个会话', chars: 12 })
+  const written = upsertIndex(paths, [first, second])
+  assert.deepStrictEqual(written, { added: 2, updated: 0, total: 2 })
+  const index = readIndex(paths)
+  assert.strictEqual(index.size, 2, 'sid is unique')
+  assert.deepStrictEqual(index.get(first.sid), first, 'every field survives the round trip')
+  const file = path.join(root, 'index.jsonl')
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.length > 0)
+  assert.strictEqual(lines.length, 2)
+  assert.strictEqual(renderIndexLine(first), lines[0], 'the written line is byte-stable')
+  assert.deepStrictEqual(parseIndexLine(lines[0]), first)
+  // 坏行只丢自己；同一 sid 的重复行以后写的为准。
+  fs.appendFileSync(file, '{ not json\n' + renderIndexLine({ ...first, chars: 1 }) + '\n')
+  const reread = readIndex(paths)
+  assert.strictEqual(reread.size, 2)
+  assert.strictEqual(reread.get(first.sid).chars, 1)
+  assert.strictEqual(readIndex({ root: path.join(root, 'missing') }).size, 0, 'a missing index is an empty Map')
+})
+
+ok('session index: updating one sid rewrites only that line', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-index-upsert-'))
+  const paths = { root, indexFile: path.join(root, 'index.jsonl') }
+  const a = indexEntry()
+  const b = indexEntry({ sid: 'session-bbbb2222', title: '另一个会话' })
+  upsertIndex(paths, [a, b])
+  const before = fs.readFileSync(paths.indexFile, 'utf8')
+  const updated = { ...a, chars: 9999, lastSeq: 400, scannedAt: '2026-12-07T10:00:00.000Z' }
+  const result = upsertIndex(paths, [updated])
+  assert.deepStrictEqual(result, { added: 0, updated: 1, total: 2 })
+  const after = fs.readFileSync(paths.indexFile, 'utf8')
+  assert.strictEqual(after.split('\n').filter((line) => line.length > 0).length, 2, 'no duplicate line for the same sid')
+  assert.strictEqual(after.split('\n')[1], before.split('\n')[1], 'the other row is byte-identical')
+  assert.deepStrictEqual(assertIndexAppendOnly(before, after), [])
+  assert.deepStrictEqual(readIndex(paths).get(a.sid), updated)
+  // 追加新 sid 时，已有行同样逐字不动。
+  const c = indexEntry({ sid: 'session-cccc3333', title: '第三个' })
+  upsertIndex(paths, [c])
+  const appended = fs.readFileSync(paths.indexFile, 'utf8')
+  assert.deepStrictEqual(assertIndexAppendOnly(after, appended), [])
+  assert.strictEqual(appended.split('\n').filter((line) => line.length > 0).length, 3)
+})
+
+ok('session index: the guard rejects a rewritten or deleted line', () => {
+  const a = indexEntry()
+  const b = indexEntry({ sid: 'session-bbbb2222', title: '另一个会话' })
+  const c = indexEntry({ sid: 'session-cccc3333', title: '第三个' })
+  const before = `${renderIndexLine(a)}\n${renderIndexLine(b)}\n`
+  // 声明更新的是 b，却动了 a 的内容：必须拒写。
+  const tampered = `${renderIndexLine({ ...a, title: '被手改' })}\n${renderIndexLine(b)}\n`
+  assert.throws(() => assertIndexAppendOnly(before, tampered, [b.sid]), /不在本次更新范围内/)
+  // 连 sid 都被改掉（或者整行被换掉）：两参数模式也能抓住。
+  const renamed = `${renderIndexLine(a)}\n${renderIndexLine({ ...b, sid: 'session-ffff9999' })}\n`
+  assert.throws(() => assertIndexAppendOnly(before, renamed), /第 2 行被改写/)
+  assert.throws(() => assertIndexAppendOnly(before, `${renderIndexLine(a)}\n`), /只剩/)
+  // 纯追加仍然放行。
+  assert.deepStrictEqual(assertIndexAppendOnly(before, `${before}${renderIndexLine(c)}\n`, [b.sid]), [])
+})
+
+ok('incremental scan: first pass is full, the second reuses every unchanged session', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-scan-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  writeIndexSession(sessionsRoot, { id: 'session-aaaa1111', at, title: '第一个会话' })
+  writeIndexSession(sessionsRoot, { id: 'session-bbbb2222', at: at + 10 })
+  const paths = { root, sessionsRoot, indexFile: path.join(root, 'index.jsonl') }
+  let decodes = 0
+  const loadSession = (file, id) => {
+    decodes += 1
+    return readSessionFile(file, id)
+  }
+  const logs = []
+  const first = scanIncremental(paths, { start: at - 1000, end: at + 1000, loadSession, log: (message) => logs.push(message) })
+  assert.strictEqual(first.stats.new, 2)
+  assert.strictEqual(first.stats.updated, 0)
+  assert.strictEqual(first.stats.reused, 0)
+  assert.strictEqual(first.sessions.length, 2)
+  assert.strictEqual(first.rows.length, 2, 'the scan hands back the rows instead of writing them')
+  assert.strictEqual(decodes, 2, 'the first pass decodes everything')
+  assert.strictEqual(logs[0], 'index: 2 sessions (2 new, 0 updated, 0 reused)')
+  assert.strictEqual(fs.existsSync(paths.indexFile), false, 'scanning alone never writes the index')
+  commitIndex(paths, first.rows)
+  const rows = readIndex(paths)
+  assert.strictEqual(rows.get('session-aaaa1111').title, '第一个会话')
+  assert.strictEqual(rows.get('session-aaaa1111').frames, 4, 'session + title + user + assistant frames')
+  const second = scanIncremental(paths, { start: at - 1000, end: at + 1000, loadSession, log: (message) => logs.push(message) })
+  assert.strictEqual(second.stats.new, 0)
+  assert.strictEqual(second.stats.updated, 0)
+  assert.strictEqual(second.stats.reused, 2)
+  assert.strictEqual(decodes, 2, 'unchanged sessions are never decoded again')
+  assert.strictEqual(second.sessions.length, 0, 'a fully reused pass has no new session to summarise')
+  assert.strictEqual(second.rows.length, 0)
+  assert.strictEqual(logs[1], 'index: 2 sessions (0 new, 0 updated, 2 reused)')
+  const indexText = fs.readFileSync(paths.indexFile, 'utf8')
+  assert.ok(!indexText.includes('我先查一下'), 'the index never stores the conversation body')
+})
+
+ok('incremental scan: a file change re-decodes only that session', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-scan-change-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  writeIndexSession(sessionsRoot, { id: 'session-aaaa1111', at })
+  const fileB = writeIndexSession(sessionsRoot, { id: 'session-bbbb2222', at: at + 10 })
+  const paths = { root, sessionsRoot, indexFile: path.join(root, 'index.jsonl') }
+  let decodes = 0
+  const loadSession = (file, id) => {
+    decodes += 1
+    return readSessionFile(file, id)
+  }
+  const first = scanIncremental(paths, { start: at - 1000, end: at + 1000, loadSession })
+  assert.strictEqual(decodes, 2)
+  commitIndex(paths, first.rows)
+  const at2 = at + 5000
+  const extra = [{ type: 'user/message', seq: 7, time: at2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '再补一条' }] } }]
+  fs.appendFileSync(fileB, Buffer.concat(extra.map((line) => zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(line)}\n`)))))
+  // size 已经变了；这里把 mtime 也显式推后，让两个指纹都离开旧值。
+  fs.utimesSync(fileB, new Date(at2), new Date(at2))
+  decodes = 0
+  const second = scanIncremental(paths, { start: at - 1000, end: at2 + 1000, loadSession })
+  assert.strictEqual(decodes, 1, 'only the changed file is decoded')
+  assert.strictEqual(second.stats.new, 0)
+  assert.strictEqual(second.stats.updated, 1)
+  assert.strictEqual(second.stats.reused, 1)
+  assert.strictEqual(second.sessions.length, 1)
+  assert.strictEqual(second.sessions[0].id, 'session-bbbb2222')
+  assert.strictEqual(second.rows.length, 1)
+  assert.strictEqual(second.rows[0].lastSeq, 7)
+  assert.strictEqual(second.rows[0].frames, 4, 'the appended frame moved the count from 3 to 4')
+  assert.ok(second.rows[0].chars > 0)
+  commitIndex(paths, second.rows)
+  const row = readIndex(paths).get('session-bbbb2222')
+  assert.strictEqual(row.lastSeq, 7)
+  assert.strictEqual(second.sessions[0].messages.some((message) => message.text === '再补一条'), true)
+})
+
+ok('incremental scan: an empty index behaves exactly like the full collector', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-scan-legacy-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  writeIndexSession(sessionsRoot, { id: 'session-aaaa1111', at })
+  writeIndexSession(sessionsRoot, { id: 'session-bbbb2222', at: at - 10 * 60000 })
+  writeIndexSession(sessionsRoot, { id: 'session-cccc3333', at: at - 3 * 3600000 })
+  const start = at - 3600000
+  const end = at + 1000
+  const paths = { root, sessionsRoot, indexFile: path.join(root, 'index.jsonl') }
+  const legacy = collectSessions(sessionsRoot, start, end, {})
+  const scan = scanIncremental(paths, { start, end })
+  const shape = (session) => ({
+    id: session.id,
+    startedAt: session.startedAt,
+    endedAt: session.endedAt,
+    messages: session.messages.map((message) => `${message.role}:${message.time}:${message.text}`),
+  })
+  assert.deepStrictEqual(scan.sessions.map(shape), legacy.map(shape))
+  assert.strictEqual(scan.sessions.length, 2, 'the out-of-window session is not reported')
+  assert.strictEqual(scan.stats.new, 3, 'all three are indexed on the first pass')
+  assert.strictEqual(scan.stats.reused, 0)
+})
+
+ok('session index: stats summarise the file and scanning never writes', () => {
+  const entries = [
+    { sid: 'session-aaaa1111', ws: 'ws-a', chars: 100, scannedAt: '2026-12-07T09:30:00.000Z' },
+    { sid: 'session-bbbb2222', ws: 'ws-b', chars: 200, scannedAt: '2026-12-07T10:00:00.000Z' },
+  ]
+  assert.deepStrictEqual(indexStats(entries), { total: 2, workspaces: 2, chars: 300, lastScannedAt: '2026-12-07T10:00:00.000Z' })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-index-cursor-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  writeIndexSession(sessionsRoot, { id: 'session-aaaa1111', at })
+  const paths = { root, sessionsRoot, indexFile: path.join(root, 'index.jsonl') }
+  let decodes = 0
+  const scan = scanIncremental(paths, {
+    start: at - 1000,
+    end: at + 1000,
+    loadSession: (file, id) => {
+      decodes += 1
+      return readSessionFile(file, id)
+    },
+  })
+  assert.strictEqual(decodes, 1)
+  assert.strictEqual(scan.rows.length, 1)
+  assert.strictEqual(fs.existsSync(paths.indexFile), false, 'scanIncremental only reads; commitIndex is the write step')
+  assert.strictEqual(commitIndex(paths, scan.rows).added, 1)
+  assert.ok(fs.existsSync(paths.indexFile))
+})
+
+/** runDigest 需要的一组路径（索引在 root/index.jsonl）。 */
+function digestPathsFor(root, sessionsRoot) {
+  return {
+    root,
+    sessionsRoot,
+    dailyDir: path.join(root, 'daily'),
+    profileFile: path.join(root, 'profile.md'),
+    personaFile: path.join(root, 'persona.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    factsFile: path.join(root, 'facts.md'),
+    identityFile: path.join(root, 'identity.json'),
+    stateFile: path.join(root, 'state.json'),
+    indexFile: path.join(root, 'index.jsonl'),
+    lockFile: path.join(root, '.lock'),
+    logDir: path.join(root, 'logs'),
+  }
+}
+
+const digestTestConfig = {
+  windowHours: 24,
+  maxSessionsPerRun: 20,
+  sessionCharLimit: 3000,
+  provider: 'test-provider',
+  model: 'test-model',
+  temperature: 0.2,
+  maxOutputTokens: 1000,
+  autoApply: false,
+  personaEnabled: false,
+  excludeWorkspaces: [],
+}
+
+/** 只认阶段一/阶段二的假模型；failStage1 / failStage2 用来演「LLM 挂了」。 */
+function mockDigestCtx(options = {}) {
+  let stage1Calls = 0
+  return {
+    stage1Calls: () => stage1Calls,
+    llm: {
+      stream: async function* (request) {
+        const system = request.messages[0].content[0].text
+        if (system.includes('会话抽取器')) {
+          stage1Calls += 1
+          if (options.failStage1 === true) throw new Error('stage1 boom')
+          yield { type: 'text', text: JSON.stringify({ topic: 'T', observations: [], self: [], lessons: [], unresolved: [] }) }
+          return
+        }
+        if (system.includes('日记作者')) {
+          if (options.failStage2 === true) throw new Error('stage2 boom')
+          yield { type: 'text', text: JSON.stringify({ summary: ['一天'], unresolved: [], observations: [], lessons: [] }) }
+          return
+        }
+        yield { type: 'text', text: '{}' }
+      },
+    },
+  }
+}
+
+function appendSessionRecord(file, record) {
+  fs.appendFileSync(file, zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(record)}\n`)))
+}
+
+ok('incremental scan: a failed stage1 commits nothing and the next scan decodes again', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-index-fail-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  const file = writeIndexSession(sessionsRoot, { id: 'session-aaaa1111', at })
+  const paths = digestPathsFor(root, sessionsRoot)
+  const state = {}
+  const logs = []
+  const good = await runDigest(mockDigestCtx(), digestTestConfig, paths, state, (message) => logs.push(message))
+  assert.strictEqual(good.skipped, false)
+  assert.strictEqual(readIndex(paths).size, 1, 'the successful run committed its row')
+  const before = fs.readFileSync(paths.indexFile, 'utf8')
+  // 会话文件有新内容；这一轮 stage1 抛错。
+  appendSessionRecord(file, {
+    type: 'user/message',
+    seq: 9,
+    time: at + 5000,
+    data: { source: { kind: 'user' }, content: [{ type: 'text', text: '再聊一句' }] },
+  })
+  const failed = await runDigest(mockDigestCtx({ failStage1: true }), digestTestConfig, paths, state, (message) => logs.push(message))
+  assert.strictEqual(failed.skipped, true)
+  assert.strictEqual(fs.readFileSync(paths.indexFile, 'utf8'), before, 'index.jsonl is byte-identical after a failed run')
+  assert.strictEqual(logs.includes('index: committed 0 rows (deferred 1)'), true)
+  // 没提交的会话下一轮仍按「未索引」重新解码。
+  let decodes = 0
+  const again = scanIncremental(paths, {
+    start: at - 1000,
+    end: at + 60000,
+    loadSession: (pathName, id) => {
+      decodes += 1
+      return readSessionFile(pathName, id)
+    },
+  })
+  assert.strictEqual(decodes, 1, 'the failed session is decoded again')
+  assert.strictEqual(again.stats.reused, 0)
+  assert.strictEqual(again.stats.updated, 1)
+})
+
+ok('incremental scan: maxSessionsPerRun commits only the sessions it carded', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-index-truncate-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  for (let index = 0; index < 10; index += 1) {
+    writeIndexSession(sessionsRoot, { id: `session-trunc${String(index).padStart(4, '0')}`, at: at + index })
+  }
+  const paths = digestPathsFor(root, sessionsRoot)
+  const state = {}
+  const logs = []
+  const ctx = mockDigestCtx()
+  const report = await runDigest(ctx, { ...digestTestConfig, maxSessionsPerRun: 3 }, paths, state, (message) => logs.push(message))
+  assert.strictEqual(report.skipped, false)
+  assert.strictEqual(report.sessions, 10)
+  assert.strictEqual(report.cards, 3)
+  assert.strictEqual(ctx.stage1Calls(), 3)
+  assert.strictEqual(readIndex(paths).size, 3, 'only the three carded sessions are committed')
+  assert.strictEqual(logs.includes('index: committed 3 rows (deferred 7)'), true)
+  // 被截掉的 7 个下一轮仍然按「未索引」重新解码。
+  let decodes = 0
+  const again = scanIncremental(paths, {
+    start: at - 1000,
+    end: at + 60000,
+    loadSession: (pathName, id) => {
+      decodes += 1
+      return readSessionFile(pathName, id)
+    },
+  })
+  assert.strictEqual(decodes, 7)
+  assert.strictEqual(again.stats.new, 7)
+  assert.strictEqual(again.stats.reused, 3)
+  assert.strictEqual(again.sessions.length, 7)
+})
+
+ok('incremental scan: a successful run commits every row and the next scan decodes nothing', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-index-success-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  for (let index = 0; index < 10; index += 1) {
+    writeIndexSession(sessionsRoot, { id: `session-ok${String(index).padStart(4, '0')}`, at: at + index })
+  }
+  const paths = digestPathsFor(root, sessionsRoot)
+  const state = {}
+  const logs = []
+  const report = await runDigest(mockDigestCtx(), digestTestConfig, paths, state, (message) => logs.push(message))
+  assert.strictEqual(report.skipped, false)
+  assert.strictEqual(report.cards, 10)
+  assert.strictEqual(readIndex(paths).size, 10)
+  assert.strictEqual(logs.includes('index: committed 10 rows (deferred 0)'), true)
+  assert.deepStrictEqual(state.indexCursor.entries, 10)
+  assert.ok(JSON.stringify(state).length < 200, 'the whole index is not copied into state.json')
+  let decodes = 0
+  const again = scanIncremental(paths, {
+    start: at - 1000,
+    end: at + 60000,
+    loadSession: (pathName, id) => {
+      decodes += 1
+      return readSessionFile(pathName, id)
+    },
+  })
+  assert.strictEqual(decodes, 0)
+  assert.strictEqual(again.stats.reused, 10)
+  assert.strictEqual(again.stats.new, 0)
+  assert.strictEqual(again.stats.updated, 0)
+  assert.strictEqual(again.sessions.length, 0)
+})
+
+ok('incremental scan: a failed stage2 commits nothing even after cards succeed', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-index-stage2-fail-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  const file = writeIndexSession(sessionsRoot, { id: 'session-aaaa1111', at })
+  const paths = digestPathsFor(root, sessionsRoot)
+  const state = {}
+  const logs = []
+  const good = await runDigest(mockDigestCtx(), digestTestConfig, paths, state, (message) => logs.push(message))
+  assert.strictEqual(good.skipped, false)
+  assert.ok(fs.existsSync(good.daily), 'the good run wrote a daily note')
+  assert.strictEqual(readIndex(paths).size, 1)
+  const before = fs.readFileSync(paths.indexFile, 'utf8')
+  // 会话有新内容；stage1 正常出卡片，但 stage2 抛错，日报写不出来。
+  appendSessionRecord(file, {
+    type: 'user/message',
+    seq: 9,
+    time: at + 5000,
+    data: { source: { kind: 'user' }, content: [{ type: 'text', text: '再聊一句' }] },
+  })
+  const ctx = mockDigestCtx({ failStage2: true })
+  const failed = await runDigest(ctx, digestTestConfig, paths, state, (message) => logs.push(message))
+  assert.strictEqual(ctx.stage1Calls(), 1, 'stage1 did produce a card')
+  assert.strictEqual(failed.cards, 1)
+  assert.strictEqual(failed.daily, '', 'the daily note was never written')
+  assert.strictEqual(fs.readFileSync(paths.indexFile, 'utf8'), before, 'index.jsonl is byte-identical after a stage2 failure')
+  assert.strictEqual(logs.includes('index: committed 0 rows (deferred 1)'), true)
+  // 没进日报的会话不能被标成「已索引」，下一轮必须重新解码。
+  let decodes = 0
+  const again = scanIncremental(paths, {
+    start: at - 1000,
+    end: at + 60000,
+    loadSession: (pathName, id) => {
+      decodes += 1
+      return readSessionFile(pathName, id)
+    },
+  })
+  assert.strictEqual(decodes, 1, 'the session whose daily note was lost is decoded again')
+  assert.strictEqual(again.stats.reused, 0)
+  assert.strictEqual(again.stats.updated, 1)
+})
+
+ok('incremental scan: a stage2 success commits after the daily note is on disk', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-index-stage2-ok-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  const at = Date.now() - 60000
+  writeIndexSession(sessionsRoot, { id: 'session-aaaa1111', at })
+  const paths = digestPathsFor(root, sessionsRoot)
+  const state = {}
+  const logs = []
+  const report = await runDigest(mockDigestCtx(), digestTestConfig, paths, state, (message) => logs.push(message))
+  assert.strictEqual(report.skipped, false)
+  assert.ok(report.daily.length > 0 && fs.existsSync(report.daily), 'the daily note exists before the row is committed')
+  assert.strictEqual(readIndex(paths).size, 1, 'the row is committed once the daily note is on disk')
+  assert.strictEqual(logs.includes('index: committed 1 rows (deferred 0)'), true)
+  assert.deepStrictEqual(state.indexCursor.entries, 1)
+  let decodes = 0
+  const again = scanIncremental(paths, {
+    start: at - 1000,
+    end: at + 60000,
+    loadSession: (pathName, id) => {
+      decodes += 1
+      return readSessionFile(pathName, id)
+    },
+  })
+  assert.strictEqual(decodes, 0)
+  assert.strictEqual(again.stats.reused, 1)
+})
+
+ok('state: indexCursor is accepted through the whitelist and sanitized', async () => {
+  const { loadState } = await import('../lib/state.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-state-cursor-'))
+  const file = path.join(dir, 'state.json')
+  fs.writeFileSync(file, JSON.stringify({
+    lastRunDay: '2026-12-07',
+    indexCursor: { updatedAt: '2026-12-07T09:30:00.000Z', entries: '3' },
+    unknownKey: '旧版本留下的字段',
+  }), 'utf8')
+  const state = loadState(file)
+  assert.deepStrictEqual(state.indexCursor, { updatedAt: '2026-12-07T09:30:00.000Z', entries: 3 })
+  assert.strictEqual(state.lastRunDay, '2026-12-07')
+  assert.strictEqual(state.unknownKey, undefined, 'the whitelist drops fields it does not know')
+  // 坏游标不能变成 NaN，也不能让整份状态读不出来。
+  fs.writeFileSync(file, JSON.stringify({ indexCursor: { updatedAt: 42, entries: -1 } }), 'utf8')
+  assert.deepStrictEqual(loadState(file).indexCursor, { updatedAt: '', entries: 0 })
 })
 
 await Promise.all(pending)
