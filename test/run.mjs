@@ -45,7 +45,9 @@ import {
   setPinned,
 } from '../lib/profile.js'
 import { extractJson, extractJsonReport, lessonsStage, parseCard, parseDaily, parseDailyObservations, parseLessonSuggestions, parsePersonaSuggestions, parseSuggestions, personaPrompt, PERSONA_SYSTEM, readRecentDailyObservations, renderDaily, runDigest, sessionKey, evidenceFromCites, detectConsequenceSignals, STAGE1_SYSTEM } from '../lib/digest.js'
-import { addManualFact, archiveFact, assertFactsAppendOnly, confirmFact, describeFacts, emptyFacts, FACT_STALE_DAYS, parseFacts, searchFacts } from '../lib/facts.js'
+import { addManualFact, addAutoFact, archiveFact, assertFactsAppendOnly, confirmFact, describeFacts, effectiveConfidence, effectiveSource, emptyFacts, FACT_STALE_DAYS, parseFacts, searchFacts, supersedeFact, tidyFacts } from '../lib/facts.js'
+import { appendChange, describeChanges, readChanges, summarizeChanges } from '../lib/changes.js'
+import { appendHit, readHits } from '../lib/hits.js'
 import { formatReport } from '../lib/report.js'
 import { latestSnapshot, listSnapshots, previewReset, restoreSnapshot, snapshotMemory } from '../lib/reset.js'
 import { PERSONA_HEADING, buildSectionText, planBudget, renderLayers } from '../lib/inject.js'
@@ -576,8 +578,11 @@ ok('client: seedDraft maps config values to a draft and mutates nothing', () => 
     personaMinEvidence: 3,
     personaCoreMinDates: 3,
     personaDemoteAfterDays: 30,
+    factsAutoPerTurn: 1,
+    factsAutoPerDay: 5,
     autoApply: true,
     personaEnabled: false,
+    autonomyRules: true,
     keepRaw: true,
     excludeWorkspaces: ['C:\\a', 'C:\\b'],
   }
@@ -596,8 +601,11 @@ ok('client: seedDraft maps config values to a draft and mutates nothing', () => 
     personaMinEvidence: '3',
     personaCoreMinDates: '3',
     personaDemoteAfterDays: '30',
+    factsAutoPerTurn: '1',
+    factsAutoPerDay: '5',
     autoApply: true,
     personaEnabled: false,
+    autonomyRules: true,
     keepRaw: true,
     excludeWorkspaces: 'C:\\a\nC:\\b',
   })
@@ -1366,6 +1374,19 @@ ok('routes: loopback guard, method checks, run/config/pin/history/rollback', asy
   const history = await call('history', { query: '?doc=profile' })
   assert.strictEqual(JSON.parse(history.body).files.length, 1)
   assert.strictEqual(JSON.parse((await call('history', { query: '?doc=bogus' })).body).ok, false)
+
+  // The changes route mirrors the audit log written by autonomous writes.
+  appendChange(paths, {
+    layer: 'facts', action: 'add', id: 'fact-9', text: '一条自动事实。', note: '演示',
+    anchor: { date: '2026-12-07', session: 's', note: '演示' },
+  })
+  const changes = await call('changes', { query: '?days=1' })
+  assert.strictEqual(changes.status, 200)
+  const changesBody = JSON.parse(changes.body)
+  assert.strictEqual(changesBody.summary.add, 1)
+  assert.strictEqual(changesBody.rows[0].id, 'fact-9')
+  assert.strictEqual((await call('changes', { method: 'POST' })).status, 405)
+  assert.strictEqual((await call('changes', { remote: '10.1.2.3' })).status, 403)
 
   const rollback = await call('rollback', { method: 'POST', body: { doc: 'profile', name: 'profile-2026-11-10-5000.md' } })
   assert.strictEqual(rollback.status, 200)
@@ -3223,6 +3244,235 @@ ok('slash: /new previews without writing; /backup and /reload fail loudly when e
   assert.strictEqual(fs.readFileSync(path.join(root, 'profile.md'), 'utf8'), '# 用户画像\n', 'round trip restores memory')
   const keptState = JSON.parse(fs.readFileSync(path.join(root, 'state.json'), 'utf8'))
   assert.strictEqual(keptState.lastRunDay, '2026-11-12', 'state.json came back with the snapshot')
+})
+
+// ---------------------------------------------------------------------------
+// Autonomous writes (0.4.0): facts_add / facts_supersede / rule autonomy /
+// hit counting and tidy / the changes log / backward compatibility.
+// ---------------------------------------------------------------------------
+
+const AUTO_LIMITS = { perTurn: 9, perDay: 9 }
+
+ok('facts_add: automatic rows carry a source tag, an anchor and a confidence', () => {
+  const limited = { perTurn: 1, perDay: 5 }
+  const added = addAutoFact(emptyFacts(), {
+    text: 'DSH 装在 D:\\deepseekharness。',
+    scope: '本机',
+    verify: 'Test-Path "D:\\deepseekharness"',
+    note: '用户问装在哪',
+  }, { date: '2026-12-07', session: 'session-aaaa1111', limits: limited, perTurnUsed: 0 })
+  assert.strictEqual(added.changed, true, added.error)
+  const line = added.text.split('\n').find((row) => row.startsWith('- [fact-1]'))
+  assert.ok(line.includes('[来源 自动]'), line)
+  assert.ok(line.includes('[置信 0.60]'), line)
+  assert.ok(line.includes('[确认 2026-12-07]'), line)
+  assert.ok(line.includes('（锚点：2026-12-07/session-aaaa1111 · 用户问装在哪）'), line)
+  const entry = parseFacts(added.text).get('fact')[0]
+  assert.strictEqual(effectiveSource(entry), 'auto')
+  assert.strictEqual(effectiveConfidence(entry), 0.6)
+
+  const noNote = addAutoFact(emptyFacts(), { text: 'DSH 装在 D:\\deepseekharness。' }, { date: '2026-12-07', limits: limited })
+  assert.strictEqual(noNote.changed, false)
+  assert.ok(noNote.error.includes('note'), noNote.error)
+
+  const opinion = addAutoFact(emptyFacts(), { text: '我觉得 DSH 应该装在 D 盘。', note: '用户提过' }, { date: '2026-12-07', limits: limited })
+  assert.strictEqual(opinion.changed, false)
+  assert.ok(opinion.error.includes('判断'), opinion.error)
+
+  const second = addAutoFact(added.text, { text: '另一条无关事实。', note: '同一轮' }, {
+    date: '2026-12-07',
+    session: 'session-aaaa1111',
+    limits: limited,
+    perTurnUsed: 1,
+  })
+  assert.strictEqual(second.changed, false)
+  assert.ok(second.error.includes('本轮'), second.error)
+
+  // The daily cap counts automatic rows anchored today, whatever the turn.
+  let doc = emptyFacts()
+  const sentences = ['端口是 65100。', '数据目录在 D:\\data。', 'Node 版本是 24。', '插件装在 D:\\plug。', '配置文件在 C:\\cfg。']
+  for (const sentence of sentences) {
+    const result = addAutoFact(doc, { text: sentence, note: '当日限额' }, { date: '2026-12-07', session: 's', limits: limited, perTurnUsed: 0 })
+    assert.strictEqual(result.changed, true, result.error)
+    doc = result.text
+  }
+  const sixth = addAutoFact(doc, { text: '第六台机器的路径是 E:\\six。', note: '当日限额' }, { date: '2026-12-07', session: 's', limits: limited, perTurnUsed: 0 })
+  assert.strictEqual(sixth.changed, false)
+  assert.ok(sixth.error.includes('今天已写满'), sixth.error)
+})
+
+ok('facts_add: a near-duplicate merges into one row and appends its anchor as evidence', () => {
+  const first = addAutoFact(emptyFacts(), { text: 'DSH 装在 D:\\deepseekharness。', note: '第一次' }, {
+    date: '2026-12-01', session: 's1', limits: AUTO_LIMITS, perTurnUsed: 0,
+  })
+  const second = addAutoFact(first.text, { text: 'DSH 装在 D:\\deepseekharness 目录。', note: '第二次' }, {
+    date: '2026-12-07', session: 's2', limits: AUTO_LIMITS, perTurnUsed: 0,
+  })
+  assert.strictEqual(second.changed, true, second.error)
+  assert.strictEqual(second.merged, 'fact-1')
+  const entries = parseFacts(second.text).get('fact')
+  assert.strictEqual(entries.length, 1, 'no second row')
+  assert.strictEqual(second.text.split('\n').filter((row) => row.startsWith('- [fact-')).length, 1)
+  assert.strictEqual(entries[0].text, 'DSH 装在 D:\\deepseekharness。', 'the earliest sentence survives')
+  assert.deepStrictEqual(entries[0].evidence, ['2026-12-07/s2 · 第二次'])
+  assert.strictEqual(entries[0].lastConfirmed, '2026-12-07')
+  assert.deepStrictEqual(assertFactsAppendOnly(first.text, second.text), [], 'appending evidence is the one allowed change')
+  const broken = second.text.replace('2026-12-07/s2 · 第二次', '2026-12-07/s2 · 被改')
+  assert.ok(assertFactsAppendOnly(second.text, broken).some((violation) => violation.includes('证据被改写')))
+})
+
+ok('facts_supersede: an automatic row is replaced, a human row is refused and untouched', () => {
+  const auto = addAutoFact(emptyFacts(), { text: '端口是 65100。', note: '第一次' }, {
+    date: '2026-12-01', session: 's', limits: AUTO_LIMITS, perTurnUsed: 0,
+  })
+  const replaced = supersedeFact(auto.text, 'fact-1', '端口是 65101。', '端口改过', { date: '2026-12-07', session: 's' })
+  assert.strictEqual(replaced.changed, true, replaced.error)
+  const state = parseFacts(replaced.text)
+  assert.strictEqual(state.get('fact').length, 1)
+  assert.strictEqual(state.get('fact')[0].text, '端口是 65101。')
+  assert.strictEqual(state.get('fact')[0].source, 'auto')
+  assert.strictEqual(state.get('archive').length, 1)
+  assert.ok(state.get('archive')[0].invalidReason.includes('推翻'), state.get('archive')[0].invalidReason)
+
+  const manual = addManualFact(emptyFacts(), { text: '人工写的一条事实。' }, { date: '2026-12-01' })
+  const refused = supersedeFact(manual.text, 'fact-1', '改掉它。', '想改', { date: '2026-12-07' })
+  assert.strictEqual(refused.changed, false)
+  assert.ok(refused.error.includes('人写的条目只能由人作废'), refused.error)
+  assert.strictEqual(refused.text, manual.text, 'the human row is byte-identical')
+})
+
+ok('lessons: autonomy arms a proposed rule, a full pool still parks it, off restores approval', () => {
+  const anchor = { date: '2026-12-07', session: 'session-aaaa1111', note: '踩过' }
+  const armed = applyLessonSuggestions(emptyLessons(), [
+    { section: 'rule', text: '先跑测试再重启。', scope: '全局', anchor },
+  ], { date: '2026-12-07', autonomyRules: true })
+  assert.strictEqual(armed.added, 1, armed.error)
+  assert.strictEqual(armed.pending, 0)
+  const rule = parseLessons(armed.text).get('rule')[0]
+  assert.strictEqual(rule.pending, false)
+  assert.strictEqual(rule.source, 'auto')
+  assert.ok(armed.text.includes('[来源 自动]'), armed.text)
+  assert.strictEqual(armed.changes[0].action, 'add')
+
+  const rules = [
+    '先跑测试再重启。', '先看日志再猜原因。', '删文件前确认绝对路径。', '改配置前先备份。', '不确定时先问一句。',
+    '提交前先看 diff。', '重启前确认没有后台任务。', '用完把环境恢复原状。', '不要改用户的数据文件。', '先复现再修。',
+  ]
+  let doc = emptyLessons()
+  for (const text of rules) {
+    const result = applyLessonSuggestions(doc, [{ section: 'rule', text, scope: '全局', anchor }], { date: '2026-12-07', autonomyRules: true })
+    assert.strictEqual(result.added, 1, `${text} -> ${result.error ?? 'not armed'}`)
+    doc = result.text
+  }
+  assert.strictEqual(parseLessons(doc).get('rule').filter((entry) => entry.pending !== true).length, 10)
+
+  const eleventh = applyLessonSuggestions(doc, [{ section: 'rule', text: '第 11 条：先确认再动手。', scope: '全局', anchor }], { date: '2026-12-07', autonomyRules: true })
+  assert.strictEqual(eleventh.added, 0)
+  assert.strictEqual(eleventh.pending, 1)
+  assert.strictEqual(parseLessons(eleventh.text).get('rule').filter((entry) => entry.pending === true).length, 1)
+  assert.strictEqual(parseLessons(eleventh.text).get('rule').filter((entry) => entry.pending !== true).length, 10, 'nothing is displaced')
+
+  const off = applyLessonSuggestions(emptyLessons(), [{ section: 'rule', text: '关掉时的新铁律。', scope: '全局', anchor }], { date: '2026-12-07' })
+  assert.strictEqual(off.pending, 1)
+  assert.strictEqual(parseLessons(off.text).get('rule')[0].pending, true)
+})
+
+ok('facts forgetting: hits are logged to the sidecar and 90 stale days retire only automatic rows', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-facts-forget-'))
+  const paths = { root }
+  const auto = addAutoFact(emptyFacts(), { text: '端口是 65100。', note: '用户说的' }, {
+    date: '2026-08-01', session: 's', limits: AUTO_LIMITS, perTurnUsed: 0,
+  })
+  const found = searchFacts(auto.text, { query: '端口', today: '2026-10-25' })
+  assert.strictEqual(found.hits, 1)
+  assert.deepStrictEqual(found.ids, ['fact-1'])
+  for (const id of found.ids) appendHit(paths, id, '端口', new Date('2026-10-25T09:00:00+08:00'))
+  const hits = readHits(paths)
+  assert.strictEqual(hits.get('fact-1').count, 1)
+  assert.strictEqual(hits.get('fact-1').lastDay, '2026-10-25')
+  assert.strictEqual(fs.readFileSync(path.join(root, 'facts.hits.jsonl'), 'utf8').trim().split('\n').length, 1)
+
+  const kept = tidyFacts(auto.text, { today: '2026-10-25', hits })
+  assert.strictEqual(kept.archived, 0, 'a hit within 90 days keeps it')
+  const forgotten = tidyFacts(auto.text, { today: '2027-01-24', hits })
+  assert.strictEqual(forgotten.archived, 1)
+  assert.ok(forgotten.changes[0].note.includes('90 天未命中'))
+  assert.strictEqual(parseFacts(forgotten.text).get('fact').length, 0)
+  assert.ok(parseFacts(forgotten.text).get('archive')[0].invalidReason.includes('90 天未命中'))
+
+  const manual = addManualFact(emptyFacts(), { text: '人工写的老事实。' }, { date: '2026-01-01' })
+  const humanKept = tidyFacts(manual.text, { today: '2027-01-24', hits: new Map() })
+  assert.strictEqual(humanKept.changed, false)
+  assert.strictEqual(parseFacts(humanKept.text).get('fact').length, 1)
+
+  // The same pass merges two automatic rows that say the same thing; the human
+  // row next to them is neither merged into nor retired.
+  const doubled = [
+    '---', 'version: 3', 'updatedAt: 2026-12-01T00:00:00.000Z', 'title: 事实', '---', '',
+    '## 事实',
+    '- [fact-1] [作用域 本机] [来源 自动] [确认 2026-12-01] [置信 0.60] DSH 装在 D:\\deepseekharness。（锚点：2026-12-01/s1 · 第一次）',
+    '- [fact-2] [作用域 本机] [来源 自动] [确认 2026-12-07] [置信 0.60] DSH 装在 D:\\deepseekharness 目录。（锚点：2026-12-07/s2 · 第二次）',
+    '- [fact-3] [作用域 本机] [来源 人] [确认 2026-12-07] DSH 装在 D:\\deepseekharness 根目录。（锚点：人工新增）',
+    '', '## 已作废', '',
+  ].join('\n')
+  const mergedAuto = tidyFacts(doubled, {
+    today: '2026-12-07',
+    hits: new Map([['fact-1', { count: 1, lastDay: '2026-12-07', lastAt: '2026-12-07T02:00:00.000Z' }]]),
+  })
+  assert.strictEqual(mergedAuto.merged, 1)
+  assert.strictEqual(parseFacts(mergedAuto.text).get('fact').length, 2, 'one automatic + the human row')
+  const keeper = parseFacts(mergedAuto.text).get('fact').find((entry) => entry.id === 'fact-1')
+  assert.deepStrictEqual(keeper.evidence, ['2026-12-07/s2 · 第二次'])
+  assert.ok(parseFacts(mergedAuto.text).get('archive')[0].invalidReason.includes('合并进 fact-1'))
+  assert.deepStrictEqual(assertFactsAppendOnly(doubled, mergedAuto.text), [])
+})
+
+ok('changes log: one write plus one retirement reads back newest-first with a summary', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-changes-'))
+  const paths = { root }
+  appendChange(paths, {
+    layer: 'facts', action: 'add', id: 'fact-1', text: '端口是 65100。', note: '自动写入',
+    anchor: { date: '2026-12-07', session: 'session-aaaa1111', note: '用户说的' },
+    at: '2026-12-07T02:00:00.000Z',
+  })
+  appendChange(paths, {
+    layer: 'facts', action: 'archive', id: 'fact-2', text: '旧事实。', note: '90 天未命中',
+    anchor: { date: '2026-12-07', session: '', note: '' },
+    at: '2026-12-07T03:00:00.000Z',
+  })
+  const file = path.join(root, 'logs', 'changes-2026-12-07.jsonl')
+  assert.strictEqual(fs.readFileSync(file, 'utf8').trim().split('\n').length, 2)
+  const rows = readChanges(paths, 1, new Date(2026, 11, 7, 12, 0, 0))
+  assert.strictEqual(rows.length, 2)
+  assert.strictEqual(rows[0].action, 'archive', 'newest first')
+  assert.strictEqual(rows[1].id, 'fact-1')
+  const summary = summarizeChanges(rows)
+  assert.deepStrictEqual([summary.add, summary.merge, summary.archive, summary.supersede], [1, 0, 1, 0])
+  const described = describeChanges(paths, 7, new Date(2026, 11, 7, 12, 0, 0))
+  assert.strictEqual(described.summary.total, 2)
+  assert.strictEqual(described.rows.length, 2)
+})
+
+ok('facts: a row written before the source field reads as human and is never relabelled', () => {
+  const legacy = [
+    '---', 'version: 3', 'updatedAt: 2026-01-01T00:00:00.000Z', 'title: 事实', '---', '',
+    '## 事实',
+    '- [fact-1] [作用域 全局] [确认 2026-01-01] 旧条目没有来源标记。',
+    '', '## 已作废', '',
+  ].join('\n')
+  const entry = parseFacts(legacy).get('fact')[0]
+  assert.strictEqual(entry.source, '')
+  assert.strictEqual(effectiveSource(entry), 'human')
+  assert.deepStrictEqual(assertFactsAppendOnly(legacy, legacy), [], 'a read-back is not a violation')
+
+  const archived = archiveFact(legacy, 'fact-1', '不再成立', { date: '2026-12-07' })
+  assert.strictEqual(archived.changed, true, archived.error)
+  assert.ok(!archived.text.includes('[来源'), archived.text)
+  assert.deepStrictEqual(assertFactsAppendOnly(legacy, archived.text), [])
+
+  const human = addManualFact(legacy, { text: '今天新加的一条。' }, { date: '2026-12-07' })
+  assert.ok(human.text.includes('[来源 人]'), human.text)
+  assert.deepStrictEqual(assertFactsAppendOnly(legacy, human.text), [])
 })
 
 await Promise.all(pending)
