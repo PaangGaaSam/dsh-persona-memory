@@ -20,6 +20,7 @@ import {
   describeLessons,
   emptyLessons,
   formatDailyLesson,
+  LESSON_EXP_OVERFLOW,
   LESSON_LIMITS,
   lessonsForScope,
   lessonsStats,
@@ -27,7 +28,9 @@ import {
   matchesTrigger,
   parseDailyLessons,
   parseLessons,
+  pickExpVictim,
   pickMethodologyVictim,
+  pickOverflowVictim,
   renderLessons,
   renderLessonsInjection,
   renderLessonsInjectionDetailed,
@@ -51,7 +54,7 @@ import {
   renderPersonaInjection,
   setPinned,
 } from '../lib/profile.js'
-import { extractJson, extractJsonReport, lessonsStage, parseCard, parseDaily, parseDailyObservations, parseLessonSuggestions, parsePersonaSuggestions, parseSuggestions, personaPrompt, PERSONA_SYSTEM, readRecentDailyObservations, renderDaily, runDigest, sessionKey, evidenceFromCites, detectConsequenceSignals, STAGE1_SYSTEM } from '../lib/digest.js'
+import { extractJson, extractJsonReport, LESSONS_MAX_OUTPUT_TOKENS, LESSONS_MAX_SUGGESTIONS, lessonsStage, parseCard, parseDaily, parseDailyObservations, parseLessonSuggestions, parsePersonaSuggestions, parseSuggestions, personaPrompt, PERSONA_SYSTEM, readRecentDailyObservations, renderDaily, runDigest, sessionKey, evidenceFromCites, detectConsequenceSignals, STAGE1_SYSTEM } from '../lib/digest.js'
 import { addManualFact, addAutoFact, archiveFact, assertFactsAppendOnly, confirmFact, describeFacts, effectiveConfidence, effectiveSource, emptyFacts, FACT_STALE_DAYS, parseFacts, searchFacts, supersedeFact, tidyFacts } from '../lib/facts.js'
 import { appendChange, describeChanges, readChanges, summarizeChanges } from '../lib/changes.js'
 import { appendEvent, assertEventsAppendOnly, emptyEvents, eventStats, nextEventId, parseEvents, readEvents, renderEventLine } from '../lib/events.js'
@@ -2864,7 +2867,7 @@ ok('lessons: the rule pool fills to its cap, then only a human can retire one', 
   assert.strictEqual(approval.changed, false, 'approval cannot exceed the cap')
   assert.ok(approval.error.includes(`已满 ${LESSON_LIMITS.rule} 条`))
 
-  // 时效经验 has the same shape of cap: over it the lesson stays in the daily note.
+  // 时效经验满池时不再静默丢弃：池里全是人写条目，系统无权替人丢，于是溢出到 26 条。
   let exp = emptyLessons()
   const expTexts = [
     '先看宿主版本再决定用哪个 API',
@@ -2900,8 +2903,13 @@ ok('lessons: the rule pool fills to its cap, then only a human can retire one', 
     exp = added.text
   }
   const expOverflow = applyLessonSuggestions(exp, [{ section: 'exp', text: '集群重启前先排空流量', scope: '全局' }], { date: '2026-11-09' })
-  assert.strictEqual(expOverflow.dropped, 1, 'over the cap the lesson stays in the daily note')
-  assert.strictEqual(parseLessons(expOverflow.text).get('exp').length, LESSON_LIMITS.exp)
+  assert.strictEqual(expOverflow.dropped, 0, 'a full human pool overflows instead of dropping')
+  assert.strictEqual(expOverflow.overflow, 1)
+  const overflowed = parseLessons(expOverflow.text).get('exp')
+  assert.strictEqual(overflowed.length, LESSON_LIMITS.exp + 1)
+  assert.strictEqual(overflowed.find((entry) => entry.text === '集群重启前先排空流量').overflow, true)
+  assert.ok(expOverflow.text.includes('[溢出]'))
+  assert.strictEqual(parseLessons(expOverflow.text).get('archive').length, 0, 'no human row is retired to make room')
 })
 
 ok('lessons: an unconfirmed experience expires into the archive with its reason', () => {
@@ -3157,6 +3165,60 @@ ok('lessons: an empty list is a legitimate answer, not a warning', async () => {
   assert.strictEqual(result.suggestions.length, 0)
   assert.strictEqual(result.truncated, false)
   assert.deepStrictEqual(result.warns, [], 'a quiet day must not raise a truncated warning')
+})
+
+// ── lessons: the six-suggestion ceiling and the raised output limit ───────────
+
+ok('lessons: the stage keeps at most six suggestions and raises its own output ceiling', async () => {
+  const eight = Array.from({ length: 8 }, (_value, index) => ({
+    section: 'exp',
+    text: `第 ${index + 1} 条：先看日志再动手`,
+    scope: '全局',
+    anchor: `2026-12-08/session-a · 第 ${index + 1} 次`,
+    triggers: ['日志'],
+  }))
+  const payload = { date: '2026-12-08', cwdList: [], candidates: [{ section: 'exp', text: '候选雷点', scope: '', evidence: '' }], signals: [], notes: [], lessonsText: '' }
+  const run = async (answer) => {
+    const infos = []
+    const warns = []
+    let options
+    const ctx = {
+      llm: {
+        stream: async function* (callOptions) {
+          options = callOptions
+          yield { type: 'text', text: answer }
+        },
+      },
+    }
+    const result = await lessonsStage(
+      ctx,
+      composeConfig({}, {}),
+      payload,
+      (message) => infos.push(message),
+      (message) => warns.push(message),
+    )
+    return { ...result, infos, warns, options }
+  }
+
+  // 完整答案给了 8 条：代码只收 6 条，不报截断。
+  const complete = await run(JSON.stringify({ add: eight }))
+  assert.strictEqual(complete.suggestions.length, LESSONS_MAX_SUGGESTIONS)
+  assert.strictEqual(complete.suggestions.length, 6)
+  assert.strictEqual(complete.truncated, false)
+  assert.deepStrictEqual(complete.warns, [])
+  assert.strictEqual(complete.options.maxTokens, LESSONS_MAX_OUTPUT_TOKENS, 'the lessons call raises its own maxTokens')
+  assert.ok(complete.options.maxTokens >= 12000, '12000 is enough for six 60-char entries')
+  assert.ok(complete.infos.some((message) => message.includes('lessons: 6 suggestions')), complete.infos.join('\n'))
+
+  // 答案被截断（JSON 完整但后面还有半句话）：kept 与 asked 都写进 warn，便于判断
+  // 是模型啰嗦还是上限不够。
+  const cutOff = `以下是建议：\n${JSON.stringify({ add: eight })}\n（输出到此为止`
+  const truncated = await run(cutOff)
+  assert.strictEqual(truncated.truncated, true)
+  assert.strictEqual(truncated.suggestions.length, 6, 'a cut-off answer is still capped at six')
+  const warn = truncated.warns.find((message) => message.includes('truncated'))
+  assert.ok(warn !== undefined, 'the cut-off answer still warns')
+  assert.ok(warn.includes(`kept 6 / asked ≤${LESSONS_MAX_SUGGESTIONS}`), warn)
 })
 
 ok('lessons: injection order, budget sharing, and the 40% ceiling', () => {
@@ -3587,7 +3649,7 @@ ok('lessons: a full pool replaces only the oldest automatic methodology', () => 
   assert.strictEqual(parseLessons(next.text).get('exp').filter((entry) => entry.id === before.get('exp')[0].id).length, 0)
 })
 
-ok('lessons: an automatic methodology never displaces a human entry', () => {
+ok('lessons: an automatic methodology overflows a human pool instead of displacing a human entry', () => {
   let text = emptyLessons()
   for (const sentence of FULL_POOL_EXPERIENCES) {
     const added = addManualLesson(text, { section: 'exp', text: sentence, scope: '全局' }, { date: '2026-01-10' })
@@ -3596,20 +3658,265 @@ ok('lessons: an automatic methodology never displaces a human entry', () => {
   }
   assert.strictEqual(parseLessons(text).get('exp').length, LESSON_LIMITS.exp)
 
-  const skipped = applyLessonSuggestions(text, [{
+  const overflowed = applyLessonSuggestions(text, [{
     section: 'exp', text: '新的自动方法论：先量化再优化', scope: '全局', method: true,
   }], { date: '2026-02-14' })
-  assert.strictEqual(skipped.changed, false)
-  assert.strictEqual(skipped.dropped, 1)
-  assert.strictEqual(skipped.text, text, 'nothing at all is written')
-  assert.ok(skipped.notes.includes('methodology: pool full, no auto candidate, skipped'), skipped.notes.join('|'))
-  const state = parseLessons(skipped.text)
-  assert.strictEqual(state.get('exp').length, LESSON_LIMITS.exp)
-  assert.ok(state.get('exp').every((entry) => entry.method === false && entry.source === 'human'), 'every human row is untouched')
+  assert.strictEqual(overflowed.added, 1, overflowed.error)
+  assert.strictEqual(overflowed.dropped, 0, 'nothing is dropped any more')
+  assert.strictEqual(overflowed.overflow, 1, 'it grows into the overflow area instead')
+  assert.strictEqual(overflowed.archived, 0, 'no human row is archived to make room')
+  const state = parseLessons(overflowed.text)
+  assert.strictEqual(state.get('exp').length, LESSON_LIMITS.exp + 1)
   assert.strictEqual(state.get('archive').length, 0)
-  assert.deepStrictEqual(assertAppendOnly(text, skipped.text), [])
-  // 显式证明选择器不会挑人写条目。
-  assert.strictEqual(pickMethodologyVictim(state.get('exp')), undefined)
+  assert.ok(state.get('exp').filter((entry) => entry.source === 'human').every((entry) => entry.method === false), 'every human row is untouched')
+  const added = state.get('exp').find((entry) => entry.text === '新的自动方法论：先量化再优化')
+  assert.ok(added !== undefined && added.method === true && added.overflow === true, 'the new methodology carries [溢出]')
+  assert.deepStrictEqual(assertAppendOnly(text, overflowed.text), [])
+  // 显式证明选择器不会挑人写条目：池里唯一的方法论是刚写进来的自动条目。
+  const victim = pickMethodologyVictim(state.get('exp'))
+  assert.ok(victim !== undefined && victim.source === 'auto', 'the selector never picks a human row')
+})
+
+/** 25 条自动写入的普通经验填满 `## 时效经验`；确认日逐条不同，便于验证「最久未确认」。 */
+function autoFullPool() {
+  let text = emptyLessons()
+  FULL_POOL_EXPERIENCES.forEach((sentence, index) => {
+    const day = `2026-01-${String(index + 1).padStart(2, '0')}`
+    const result = applyLessonSuggestions(text, [{
+      section: 'exp', text: sentence, scope: '全局',
+      anchor: { date: day, session: 'session-a', note: `第 ${index + 1} 条自动经验` },
+    }], { date: day })
+    assert.strictEqual(result.added, 1, result.error)
+    text = result.text
+  })
+  return text
+}
+
+ok('lessons: a full automatic pool replaces the least recently confirmed entry', () => {
+  const text = autoFullPool()
+  assert.strictEqual(parseLessons(text).get('exp').length, LESSON_LIMITS.exp, 'the fixture fills the pool exactly')
+
+  const next = applyLessonSuggestions(text, [{
+    section: 'exp', text: '先写出最小复现再动实现', scope: '全局',
+    anchor: { date: '2026-02-01', session: 'session-b', note: '第 26 次同类问题' },
+  }], { date: '2026-02-01' })
+  assert.strictEqual(next.added, 1, next.error)
+  assert.strictEqual(next.dropped, 0, 'nothing is silently dropped any more')
+  assert.strictEqual(next.archived, 1)
+  const after = parseLessons(next.text)
+  assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp, 'the pool still holds 25 rows')
+  assert.strictEqual(after.get('archive')[0].id, 'exp-1', 'the row with the oldest [确认] goes first')
+  assert.strictEqual(after.get('archive')[0].text, FULL_POOL_EXPERIENCES[0], 'the retired sentence is kept verbatim')
+  assert.strictEqual(after.get('archive')[0].invalidReason, '满池替换：被 exp-26 取代')
+  assert.ok(after.get('exp').some((entry) => entry.id === 'exp-26' && entry.text === '先写出最小复现再动实现'), 'the new row takes the freed slot')
+  assert.deepStrictEqual(next.changes.map((change) => change.action), ['archive', 'add'], 'both decisions are audited')
+  assert.deepStrictEqual(assertAppendOnly(text, next.text), [])
+})
+
+ok('lessons: a full mixed pool retires a plain experience before any methodology', () => {
+  // 5 条自动方法论（确认日最早）+ 20 条自动普通经验（确认日较晚）= 满池。
+  // 方法论是成本最高的一层，所以哪怕它确认得更早，也该先动普通经验。
+  let text = emptyLessons()
+  const methodTexts = [
+    '方法论：同类失败出现第二次就先补回归测试',
+    '方法论：跨会话复用结论前先核对来源',
+    '方法论：长任务先拆步骤再逐步提交',
+    '方法论：批量改多个文件前先做一次小样本',
+    '方法论：周末整理记忆前先做一次备份',
+  ]
+  methodTexts.forEach((sentence, index) => {
+    const day = `2026-01-0${index + 1}`
+    const result = applyLessonSuggestions(text, [{
+      section: 'exp', text: sentence, scope: '全局', method: true,
+      anchor: { date: day, session: 'session-a', note: `方法论第 ${index + 1} 次` },
+    }], { date: day })
+    assert.strictEqual(result.added, 1, result.error)
+    text = result.text
+  })
+  const plainTexts = FULL_POOL_EXPERIENCES.slice(0, LESSON_LIMITS.exp - methodTexts.length)
+  plainTexts.forEach((sentence, index) => {
+    const day = `2026-01-${String(index + 6).padStart(2, '0')}`
+    const result = applyLessonSuggestions(text, [{
+      section: 'exp', text: sentence, scope: '全局',
+      anchor: { date: day, session: 'session-a', note: `普通经验第 ${index + 1} 条` },
+    }], { date: day })
+    assert.strictEqual(result.added, 1, result.error)
+    text = result.text
+  })
+  const methodIds = parseLessons(text).get('exp').filter((entry) => entry.method === true).map((entry) => entry.id)
+  assert.deepStrictEqual(methodIds, ['exp-1', 'exp-2', 'exp-3', 'exp-4', 'exp-5'], 'the methodologies are the oldest rows')
+  assert.strictEqual(parseLessons(text).get('exp').length, LESSON_LIMITS.exp)
+
+  const next = applyLessonSuggestions(text, [{
+    section: 'exp', text: '新普通经验：先复现再改代码', scope: '全局',
+    anchor: { date: '2026-02-10', session: 'session-b', note: '又一次' },
+  }], { date: '2026-02-10' })
+  assert.strictEqual(next.added, 1, next.error)
+  assert.strictEqual(next.archived, 1)
+  assert.strictEqual(next.dropped, 0)
+  const after = parseLessons(next.text)
+  assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp)
+  // exp-1..5 的确认日最早，但被作废的必须是普通经验 exp-6。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-6')
+  assert.strictEqual(after.get('archive')[0].method, false)
+  const archivedIds = new Set(after.get('archive').map((entry) => entry.id))
+  for (const id of methodIds) {
+    assert.ok(!archivedIds.has(id), `methodology ${id} is not archived`)
+    const kept = after.get('exp').find((entry) => entry.id === id)
+    assert.ok(kept !== undefined && kept.method === true, `methodology ${id} stays live`)
+  }
+  assert.deepStrictEqual(next.changes.map((change) => change.action), ['archive', 'add'])
+  assert.strictEqual(next.changes[0].id, 'exp-6')
+  assert.deepStrictEqual(assertAppendOnly(text, next.text), [])
+})
+
+ok('lessons: a near-duplicate of an automatic entry merges without growing the pool', () => {
+  const text = autoFullPool()
+  const target = parseLessons(text).get('exp')[10]
+  assert.ok(target !== undefined)
+
+  const next = applyLessonSuggestions(text, [{
+    // 只差一个句号：相似度 1.0，必须先走合并，而不是淘汰谁。
+    section: 'exp', text: `${target.text}。`, scope: '全局',
+    anchor: { date: '2026-02-03', session: 'session-c', note: '同一处又踩了一次' },
+  }], { date: '2026-02-03' })
+  assert.strictEqual(next.merged, 1)
+  assert.strictEqual(next.added, 0)
+  assert.strictEqual(next.archived, 0, 'a merge produces no archive row')
+  assert.strictEqual(next.dropped, 0)
+  const after = parseLessons(next.text)
+  assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp, 'the row count is unchanged')
+  assert.strictEqual(after.get('archive').length, 0)
+  const merged = after.get('exp').find((entry) => entry.id === target.id)
+  assert.strictEqual(merged.text, target.text, 'the sentence is never rewritten')
+  assert.strictEqual(merged.lastConfirmed, '2026-02-03', 'only the confirmation date moves')
+  assert.deepStrictEqual(next.changes.map((change) => change.action), ['merge'])
+  assert.deepStrictEqual(assertAppendOnly(text, next.text), [])
+})
+
+ok('lessons: a human-written near-duplicate is never merged, an automatic row is replaced instead', () => {
+  // 24 条自动 + 1 条人写 = 满池；人写那条和新建议高度相似。
+  let text = emptyLessons()
+  FULL_POOL_EXPERIENCES.slice(0, LESSON_LIMITS.exp - 1).forEach((sentence, index) => {
+    const day = `2026-01-${String(index + 1).padStart(2, '0')}`
+    text = applyLessonSuggestions(text, [{
+      section: 'exp', text: sentence, scope: '全局',
+      anchor: { date: day, session: 'session-a', note: `第 ${index + 1} 条自动经验` },
+    }], { date: day }).text
+  })
+  const humanText = '集群重启前先排空流量再继续'
+  const humanAdded = addManualLesson(text, { section: 'exp', text: humanText, scope: '全局' }, { date: '2026-01-20' })
+  assert.strictEqual(humanAdded.changed, true, humanAdded.error)
+  text = humanAdded.text
+  const humanBefore = parseLessons(text).get('exp').find((entry) => entry.source === 'human')
+  assert.strictEqual(parseLessons(text).get('exp').length, LESSON_LIMITS.exp)
+
+  const next = applyLessonSuggestions(text, [{
+    section: 'exp', text: '集群重启前先排空流量再继续操作', scope: '全局',
+    anchor: { date: '2026-02-10', session: 'session-d', note: '又踩了一次' },
+  }], { date: '2026-02-10' })
+  assert.strictEqual(next.merged, 0, 'a human target is never merged into')
+  assert.strictEqual(next.archived, 1, 'an automatic row is retired instead')
+  assert.strictEqual(next.added, 1)
+  assert.strictEqual(next.dropped, 0)
+  const after = parseLessons(next.text)
+  assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp)
+  assert.strictEqual(after.get('archive')[0].id, 'exp-1', 'the oldest automatic row is the victim')
+  assert.ok(after.get('archive').every((entry) => entry.source === 'auto'))
+  const humanAfter = after.get('exp').find((entry) => entry.id === humanBefore.id)
+  assert.ok(humanAfter !== undefined, 'the human row is still live')
+  assert.strictEqual(humanAfter.text, humanText, 'its sentence is untouched')
+  assert.strictEqual(humanAfter.lastConfirmed, '2026-01-20', 'even its [确认] is not refreshed by the merge path')
+  assert.deepStrictEqual(next.changes.map((change) => change.action), ['archive', 'add'])
+  assert.deepStrictEqual(assertAppendOnly(text, next.text), [])
+})
+
+ok('lessons: a fully human pool overflows to 32, then the oldest human row is retired', () => {
+  let text = emptyLessons()
+  FULL_POOL_EXPERIENCES.forEach((sentence) => {
+    const added = addManualLesson(text, { section: 'exp', text: sentence, scope: '全局' }, { date: '2026-01-10' })
+    assert.strictEqual(added.changed, true, added.error)
+    text = added.text
+  })
+  assert.strictEqual(parseLessons(text).get('exp').length, LESSON_LIMITS.exp)
+
+  const additions = [
+    '溢出经验：先看端口再连',
+    '溢出经验：日志先看最后一段',
+    '溢出经验：改完先跑最小用例',
+    '溢出经验：命令先 dry-run',
+    '溢出经验：路径先确认存在',
+    '溢出经验：版本先对齐宿主',
+    '溢出经验：并发先压测',
+  ]
+  let current = text
+  additions.forEach((sentence, index) => {
+    const day = `2026-02-${String(index + 1).padStart(2, '0')}`
+    const result = applyLessonSuggestions(current, [{ section: 'exp', text: sentence, scope: '全局' }], { date: day })
+    assert.strictEqual(result.added, 1, result.error)
+    assert.strictEqual(result.dropped, 0)
+    assert.strictEqual(result.archived, 0, 'nothing is retired while there is overflow space')
+    assert.strictEqual(result.overflow, 1)
+    current = result.text
+    const entries = parseLessons(current).get('exp')
+    assert.strictEqual(entries.length, LESSON_LIMITS.exp + index + 1)
+    const added = entries.find((entry) => entry.text === sentence)
+    assert.strictEqual(added.overflow, true, 'the new row is marked [溢出]')
+    assert.ok(current.includes('[溢出]'))
+  })
+  assert.strictEqual(parseLessons(current).get('exp').length, LESSON_EXP_OVERFLOW, 'the overflow area stops at 32')
+
+  const capped = applyLessonSuggestions(current, [{
+    section: 'exp', text: '溢出经验：到顶之后还要进', scope: '全局',
+  }], { date: '2026-02-20' })
+  assert.strictEqual(capped.added, 1, capped.error)
+  assert.strictEqual(capped.dropped, 0)
+  assert.strictEqual(capped.archived, 1)
+  const after = parseLessons(capped.text)
+  assert.strictEqual(after.get('exp').length, LESSON_EXP_OVERFLOW, 'the pool stays at the hard cap')
+  assert.strictEqual(after.get('archive').length, 1)
+  // 25 条人写的都确认于同一天，id 最小者就是最久未确认的那条。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-1')
+  assert.strictEqual(after.get('archive')[0].source, 'human', 'at the hard cap a human row may be retired')
+  assert.strictEqual(after.get('archive')[0].invalidReason, '溢出替换：被 exp-33 取代')
+  const capture = capped.changes.find((change) => change.action === 'archive')
+  assert.ok(capture.note.includes('自动淘汰人写条目'), capture.note)
+  assert.deepStrictEqual(capped.changes.map((change) => change.action), ['archive', 'add'])
+  assert.deepStrictEqual(assertAppendOnly(current, capped.text), [])
+  // 其余人写条目原句全部保留。
+  for (const sentence of FULL_POOL_EXPERIENCES.slice(1)) {
+    assert.ok(after.get('exp').some((entry) => entry.text === sentence), `${sentence} is still live`)
+  }
+})
+
+ok('lessons: the rule path is untouched by the overflow policy', () => {
+  const ruleTexts = [
+    '先跑测试再重启', '先看日志再猜原因', '删文件前确认绝对路径', '改配置前先备份', '不确定时先问一句',
+    '提交前先看 diff', '重启前确认没有后台任务', '用完把环境恢复原状', '不要改用户的数据文件', '先复现再修',
+  ]
+  let text = emptyLessons()
+  for (const sentence of ruleTexts) {
+    const added = addManualLesson(text, { section: 'rule', text: sentence, scope: '全局' }, { date: '2026-11-09' })
+    assert.strictEqual(added.changed, true, added.error)
+    text = added.text
+  }
+  const before = text
+  const proposed = applyLessonSuggestions(text, [
+    { section: 'rule', text: '改 DNS 前先确认 TTL 已经到期', scope: '全局' },
+  ], { date: '2026-11-10', autonomyRules: true })
+  // 铁律永不自动淘汰：满 10 条后新铁律仍然只排队等人工批准。
+  assert.strictEqual(proposed.added, 0, 'a full rule pool never auto-arms the 11th')
+  assert.strictEqual(proposed.pending, 1, 'it is parked as 待确认')
+  assert.strictEqual(proposed.archived, 0, 'no rule is ever displaced')
+  assert.strictEqual(proposed.overflow, 0, 'the overflow policy is for 时效经验 only')
+  const rules = parseLessons(proposed.text).get('rule')
+  assert.strictEqual(rules.filter((entry) => entry.pending !== true).length, LESSON_LIMITS.rule)
+  assert.ok(rules.some((entry) => entry.pending === true && entry.text === '改 DNS 前先确认 TTL 已经到期'))
+  for (const sentence of ruleTexts) {
+    assert.ok(rules.some((entry) => entry.text === sentence && entry.pending !== true), `${sentence} is still armed`)
+  }
+  assert.ok(!proposed.text.includes('[溢出]'))
+  assert.deepStrictEqual(assertAppendOnly(before, proposed.text), [])
 })
 
 ok('lessons: a human veto retires a methodology and it stops being injected', () => {
