@@ -42,15 +42,20 @@ import {
   applyPersonaSuggestions,
   applySuggestions,
   canonicalEvidence,
+  daysSince,
   emptyProfile,
   evidenceStats,
   formatEvidence,
+  isProfileHot,
   isSelfNarrative,
   parseEvidence,
   parseProfile,
   PERSONA_SECTIONS,
+  planProfileInjection,
   PROFILE_SECTIONS,
+  profileTemperature,
   renderForInjection,
+  renderForInjectionDetailed,
   renderPersonaInjection,
   setPinned,
 } from '../lib/profile.js'
@@ -64,7 +69,7 @@ import { applyShadowCandidates, parseCandidates, shadowFile } from '../lib/shado
 import { buildWeekly, maybeWeekly, weeklyFile, weeklyIsDue } from '../lib/weekly.js'
 import { formatReport } from '../lib/report.js'
 import { latestSnapshot, listSnapshots, previewReset, restoreSnapshot, snapshotMemory } from '../lib/reset.js'
-import { PERSONA_HEADING, buildSectionText, planBudget, renderLayers } from '../lib/inject.js'
+import { PERSONA_HEADING, buildSectionText, formatProfileInjectionLog, planBudget, renderLayers } from '../lib/inject.js'
 import { decideSlot, nextSlotAfter } from '../lib/schedule.js'
 import { runSlash, SLASH_COMMANDS } from '../lib/slash.js'
 import { normalizeTimeText, parseTimeOfDay, resolveDshHome, todayKey } from '../lib/util.js'
@@ -592,6 +597,8 @@ ok('client: seedDraft maps config values to a draft and mutates nothing', () => 
     personaMinEvidence: 3,
     personaCoreMinDates: 3,
     personaDemoteAfterDays: 30,
+    profileHotDays: 45,
+    profileMinPerSection: 2,
     factsAutoPerTurn: 1,
     factsAutoPerDay: 5,
     weeklyEveryDays: 7,
@@ -617,6 +624,8 @@ ok('client: seedDraft maps config values to a draft and mutates nothing', () => 
     personaMinEvidence: '3',
     personaCoreMinDates: '3',
     personaDemoteAfterDays: '30',
+    profileHotDays: '45',
+    profileMinPerSection: '2',
     factsAutoPerTurn: '1',
     factsAutoPerDay: '5',
     weeklyEveryDays: '7',
@@ -760,7 +769,7 @@ ok('client bundle registers a settings section and renders the loaded panel', as
           text = appendLockedEntry(text, PROFILE_SECTIONS, '结论写在第一行', { date: '2026-11-09' }).text
           text = appendLockedEntry(text, PROFILE_SECTIONS, '不要加寒暄', { date: '2026-11-09' }).text
           text = appendLockedEntry(text, PROFILE_SECTIONS, '引用要给出处', { date: '2026-11-09' }).text
-          return applySuggestions(text, PROFILE_SECTIONS, [
+          text = applySuggestions(text, PROFILE_SECTIONS, [
             { kind: 'preference', text: '偏好一', confidence: 0.9, evidence: '2026-11-10/p1' },
             { kind: 'preference', text: '偏好二', confidence: 0.8, evidence: '2026-11-10/p2' },
             { kind: 'preference', text: '偏好三', confidence: 0.7, evidence: '2026-11-10/p3' },
@@ -770,8 +779,16 @@ ok('client bundle registers a settings section and renders the loaded panel', as
             { kind: 'style', text: '第四条应当被折叠', confidence: 0.5, evidence: '2026-11-10/s4' },
             { kind: 'style', text: '第五条也应当被折叠', confidence: 0.4, evidence: '2026-11-10/s5' },
           ], { date: '2026-11-10' }).text
+          // 一条永远冷的条目：2020-01-01 距任何「今天」都超过 45 天，用它固定
+          // 「冷却」徽标和详情里的天数，不依赖测试跑在哪一天。
+          return applySuggestions(text, PROFILE_SECTIONS, [
+            { kind: 'style', text: '很久没被确认的一条', confidence: 0.3, evidence: '2020-01-01/s-cold' },
+          ], { date: '2020-01-01' }).text
         })(), 'profile'),
         stats: { counts: {}, pinned: 0 },
+        // 热冷统计行读的是服务端 renderLayers 的真实结果，不是面板自己数的：
+        // 「注入 2 条 / 共 13 条」这两个数字必须来自那一次渲染。
+        injected: { enabled: true, count: 2, total: 13, hot: 2, quota: 0, cold: 11 },
       },
       persona: {
         text: '',
@@ -998,7 +1015,7 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   assert.ok(!rendered.some((text) => text.includes('喜欢先给结论')), 'a folded block renders no entries')
   assert.ok(!rendered.some((text) => text.includes('教训只回答')), 'the lessons card is folded too')
   assert.ok(!rendered.some((text) => text.includes('每轮对话注入系统提示的字符上限')), 'the settings form is folded too')
-  assert.ok(rendered.some((text) => text.includes('用户画像 · 12 条')), 'a folded block shows how much it holds')
+  assert.ok(rendered.some((text) => text.includes('用户画像 · 13 条')), 'a folded block shows how much it holds')
   assert.ok(rendered.some((text) => text.includes('教训 · 5 条')), 'the lessons count covers live rows only')
   assert.ok(rendered.some((text) => text.includes('事实 · 2 条')), 'the facts count covers live rows only')
 
@@ -1013,7 +1030,7 @@ ok('client bundle registers a settings section and renders the loaded panel', as
     assert.ok(guard < 8, 'every fold bar can be opened')
   }
   openAll()
-  assert.ok(rendered.some((text) => text.includes('沟通习惯 · 5 条')), 'the section bar carries the title and the count')
+  assert.ok(rendered.some((text) => text.includes('沟通习惯 · 6 条')), 'the section bar carries the title and the count')
   assert.ok(rendered.some((text) => text.includes('喜欢先给结论')), 'renders a profile entry once the section is open')
   assert.ok(rendered.some((text) => text.includes('# 今天')), 'renders the latest daily note')
 
@@ -1058,10 +1075,26 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   styleBar().props.onClick()
   rerender()
   assert.ok(!rendered.some((text) => text.includes('喜欢先给结论')), 'collapsing a section hides its rows')
-  assert.ok(rendered.some((text) => text.includes('沟通习惯 · 5 条')), 'the collapsed bar keeps the count')
+  assert.ok(rendered.some((text) => text.includes('沟通习惯 · 6 条')), 'the collapsed bar keeps the count')
+  // 画像区第一行的热冷统计：注入几条 / 共几条（冷却几条）。
+  assert.ok(
+    rendered.some((text) => text.includes('注入 2 条 / 共 13 条（冷却 11）')),
+    'the profile card opens with the injected/total line',
+  )
   styleBar().props.onClick()
   rerender()
   assert.ok(rendered.some((text) => text.includes('第五条也应当被折叠')), 'expanding shows every row again, no preview cap')
+  // 冷条目：行上有「冷却」小徽标，详情里写明最后确认日与已过天数。
+  assert.ok(itemText('很久没被确认的一条') !== undefined, 'a cold row is still listed in the panel')
+  assert.ok(rendered.some((text) => text === '冷却'), 'the cold row carries the 冷却 badge')
+  detailButton('style-6').props.onClick()
+  rerender()
+  assert.ok(
+    rendered.some((text) => text.includes('最后确认 2020-01-01（已 ')),
+    '详情 says when it was last confirmed and how long ago',
+  )
+  detailButton('style-6').props.onClick()
+  rerender()
   // persona folds the same way, and its pinned row is above the others.
   assert.ok(rendered.some((text) => text.includes('自述一')), 'the pinned persona row is visible')
   const candBar = () => foldBar('persona:candidate')
@@ -1074,7 +1107,7 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   assert.ok(rendered.some((text) => text.includes('不要用「您」')), 'the user-locked list renders every row when open')
   assert.ok(rendered.some((text) => text.includes('引用要给出处')), 'all four locked rows render')
 
-  // 画像排序：置顶最前，然后置信度降序，同置信度看最近确认日。
+  // 画像排序：置顶最前，然后按温度——最近确认日降序，同一天再看置信度。
   assert.deepStrictEqual(
     clientExports.sortEntries([
       { id: 'a', confidence: 0.5, lastVerified: '2026-12-01' },
@@ -1082,7 +1115,7 @@ ok('client bundle registers a settings section and renders the loaded panel', as
       { id: 'c', confidence: 0.9, lastVerified: '2026-12-05' },
       { id: 'd', confidence: 0.1, lastVerified: '2026-12-05', pinned: true },
     ]).map((entry) => entry.id),
-    ['d', 'c', 'b', 'a'],
+    ['d', 'c', 'a', 'b'],
     'pinned first, then confidence, then the newest confirmation',
   )
 
@@ -1613,7 +1646,9 @@ ok('client row helpers: slim meta, compact details, chips that drop zeros', () =
   assert.deepStrictEqual(client.injectionChips(t, { count: 0, chars: 0, budgetSkipped: 0 }, 0), [], 'no data, no chips')
   assert.deepStrictEqual(client.injectionChips(t, { count: 2, chars: 60 }, 1), ['注入 2 条', '60 字符', '待确认 1'], 'a zero chip never renders')
 
-  // 画像排序：置顶最前，然后置信度降序，同置信度看最近确认日。
+  // 画像排序：置顶最前，然后按「温度」——最近确认日降序，同一天再看置信度。
+  // 日期排第一是热冷分层带出来的：注入池按这个顺序挑，面板必须同序，否则最上面
+  // 显示的会是一条其实没进提示词的旧条目。
   assert.deepStrictEqual(
     client.sortEntries([
       { id: 'a', confidence: 0.5, lastVerified: '2026-12-01' },
@@ -1621,7 +1656,7 @@ ok('client row helpers: slim meta, compact details, chips that drop zeros', () =
       { id: 'c', confidence: 0.9, lastVerified: '2026-12-05' },
       { id: 'd', confidence: 0.1, lastVerified: '2026-12-05', pinned: true },
     ]).map((row) => row.id),
-    ['d', 'c', 'b', 'a'],
+    ['d', 'c', 'a', 'b'],
   )
   delete globalThis.window
 })
@@ -3271,10 +3306,13 @@ ok('lessons: injection order, budget sharing, and the 40% ceiling', () => {
     '希望测试和提交一起做完，不要留下半成品',
     '要求文档写清楚限制和已知边界，不要夸大能力',
   ]
+  // 日期用「今天」而不是写死的 2026-11-10：画像现在按热冷分层，写死的日期会随着
+  // 机器时钟走过去变成冷条目，这条「预算分给画像」的断言就会在某一天无声失效。
+  const recentDay = todayKey()
   for (const [index, text] of preferences.entries()) {
     profile = applySuggestions(profile, PROFILE_SECTIONS, [
-      { kind: 'preference', text: `${text}；这一条在多次对话里都出现过，值得固定下来`, confidence: 0.8, evidence: `2026-11-10/p${index + 1}` },
-    ], { date: '2026-11-10' }).text
+      { kind: 'preference', text: `${text}；这一条在多次对话里都出现过，值得固定下来`, confidence: 0.8, evidence: `${recentDay}/p${index + 1}` },
+    ], { date: recentDay }).text
   }
   fs.writeFileSync(paths.profileFile, profile, 'utf8')
   const shared = renderLayers(paths, config, {})
@@ -5560,6 +5598,270 @@ ok('methodology: a full pool replaces only an automatic methodology', async () =
   assert.ok(added !== undefined && added.method === true, 'the new methodology took the freed slot')
   // 两条决策都留了审计行；时间戳可能落在同一毫秒，按动作排序再比。
   assert.deepStrictEqual(readChanges(fx.paths, 1, new Date()).map((row) => row.action).sort(), ['archive', 'promote'])
+})
+
+// ── profile heat: 画像热冷分层 ───────────────────────────────────────────────
+
+/**
+ * 固定参考日：热冷测试不跟真实时钟走，否则同一份夹具半年后会给出另一个答案。
+ */
+const HEAT_TODAY = '2026-12-08'
+const HEAT_HEADING = '## 与用户协作的已知偏好'
+
+/** HEAT_TODAY 往前 n 天的日期键；用 UTC 算，跨时区也稳定。 */
+function heatDaysAgo(days) {
+  const [year, month, day] = HEAT_TODAY.split('-').map(Number)
+  const date = new Date(Date.UTC(year, month - 1, day) - days * 86400000)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`
+}
+
+/**
+ * 画像文档夹具：直接写 markdown。热冷只看「最后确认日 / 置信度 / 置顶」这三个已经
+ * 写在文件里的字段，绕开 applySuggestions 才能把它们精确摆到想要的位置。
+ */
+function profileHeatFixture(rows) {
+  const byKey = new Map(PROFILE_SECTIONS.map((section) => [section.key, []]))
+  for (const row of rows) byKey.get(row.section).push(row)
+  const lines = ['---', 'version: 1', 'updatedAt: 2026-12-08T00:00:00.000Z', 'title: 用户画像', '---', '']
+  for (const section of PROFILE_SECTIONS) {
+    lines.push(`## ${section.title}`)
+    for (const row of byKey.get(section.key) ?? []) {
+      const parts = [`- [${row.id}]`]
+      if (row.pinned === true) parts.push('[P1]')
+      parts.push(`[置信度 ${Number(row.confidence ?? 0.8).toFixed(2)}]`)
+      if (typeof row.date === 'string' && row.date.length > 0) parts.push(`[最后验证 ${row.date}]`)
+      parts.push(row.text)
+      lines.push(parts.join(' '))
+    }
+    lines.push('')
+  }
+  return lines.join('\n')
+}
+
+/** 注入文本里每个分区各占了几行。 */
+function injectedSections(text) {
+  const counts = {}
+  for (const line of text.split('\n')) {
+    const match = /^- \[([^\]]+)\]/.exec(line)
+    if (match !== null) counts[match[1]] = (counts[match[1]] ?? 0) + 1
+  }
+  return counts
+}
+
+ok('profile heat: pinned beats hot, hot beats stale, and confidence breaks a same-day tie', () => {
+  const today = HEAT_TODAY
+  const heat = (entry) => profileTemperature(entry, today, { hotDays: 45 })
+  const pinned = { id: 'pref-1', pinned: true, confidence: 0.1, lastVerified: heatDaysAgo(300) }
+  const freshLow = { id: 'pref-2', confidence: 0.30, lastVerified: heatDaysAgo(1) }
+  const freshHigh = { id: 'pref-3', confidence: 0.95, lastVerified: heatDaysAgo(1) }
+  const staleHigh = { id: 'pref-4', confidence: 1.00, lastVerified: heatDaysAgo(120) }
+  assert.ok(heat(pinned) > heat(freshHigh), 'a pinned row outranks any hot row')
+  assert.ok(heat(freshHigh) > heat(freshLow), 'same day: confidence decides')
+  assert.ok(heat(freshLow) > heat(staleHigh), 'a fresh confirmation outranks a stale high-confidence row')
+  // 档位是硬边界：热档的最低分也高于冷档的最高分，热冷永不交错。
+  assert.ok(
+    heat({ id: 'x', confidence: 0, lastVerified: heatDaysAgo(45) }) > heat({ id: 'y', confidence: 1, lastVerified: heatDaysAgo(46) }),
+    'hot and cold never interleave',
+  )
+  // 没有确认日 = 无从判断「最近」，按冷处理；手动锁定等同于置顶。
+  assert.strictEqual(isProfileHot({ id: 'z', confidence: 1, lastVerified: '' }, today, { hotDays: 45 }), false)
+  assert.strictEqual(isProfileHot({ id: 'lock-1', userLocked: true, lastVerified: '' }, today, { hotDays: 45 }), true)
+  assert.ok(heat({ id: 'lock-2', userLocked: true, confidence: 0, lastVerified: heatDaysAgo(300) }) > heat(freshHigh))
+  // 面板「已 N 天」用的就是这个数字。
+  assert.strictEqual(daysSince(heatDaysAgo(68), today), 68)
+  assert.strictEqual(daysSince('', today), null, 'an unparseable day is unknown, not day zero')
+})
+
+ok('profile heat: the per-section quota keeps three sections in a six-line budget', () => {
+  const rows = []
+  // 20 条分在 3 个分区，日期整体越来越旧：不做配额时，后两个分区一条也进不来。
+  for (let index = 0; index < 8; index += 1) {
+    rows.push({ section: 'preference', id: `pref-${index + 1}`, text: `稳定偏好第 ${index + 1} 条：先给结论再展开细节，不要先铺垫背景`, date: heatDaysAgo(1), confidence: 0.8 })
+  }
+  for (let index = 0; index < 6; index += 1) {
+    rows.push({ section: 'style', id: `style-${index + 1}`, text: `沟通习惯第 ${index + 1} 条：直接给结果，不必逐条确认每个动作`, date: heatDaysAgo(3), confidence: 0.8 })
+  }
+  for (let index = 0; index < 6; index += 1) {
+    rows.push({ section: 'thinking', id: `think-${index + 1}`, text: `思维模式第 ${index + 1} 条：喜欢用熟悉的类比理解新概念再追问边界`, date: heatDaysAgo(5), confidence: 0.8 })
+  }
+  assert.strictEqual(rows.length, 20)
+  const text = profileHeatFixture(rows)
+  const options = { today: HEAT_TODAY, hotDays: 45, minPerSection: 2 }
+  const full = renderForInjectionDetailed(text, PROFILE_SECTIONS, HEAT_HEADING, 100000, options)
+  assert.strictEqual(full.count, 20, 'with room to spare every row fits')
+  // 只给够 6 行的预算：标题行 + 空行 + 6 条。
+  const sixLines = full.text.split('\n').slice(0, 8).join('\n')
+  const quota = renderForInjectionDetailed(text, PROFILE_SECTIONS, HEAT_HEADING, sixLines.length, options)
+  assert.strictEqual(quota.count, 6)
+  assert.deepStrictEqual(injectedSections(quota.text), { 稳定偏好: 2, 沟通习惯: 2, 思维模式: 2 })
+  // 配额为 0 时这六行全部来自最新的分区 —— 正是配额要防的那种「挤空」。
+  const noQuota = renderForInjectionDetailed(text, PROFILE_SECTIONS, HEAT_HEADING, sixLines.length, { ...options, minPerSection: 0 })
+  assert.deepStrictEqual(injectedSections(noQuota.text), { 稳定偏好: 6 })
+})
+
+ok('profile heat: a row unconfirmed for 60 days leaves the prompt but stays in the file', () => {
+  const rows = [
+    { section: 'avoid', id: 'avoid-1', text: '不要在没有确认绝对路径前删除目录', date: heatDaysAgo(60), confidence: 1 },
+  ]
+  for (let index = 0; index < 5; index += 1) {
+    rows.push({ section: 'preference', id: `pref-${index + 1}`, text: `稳定偏好第 ${index + 1} 条：先给结论再展开细节`, date: heatDaysAgo(index + 1), confidence: 0.8 })
+  }
+  const text = profileHeatFixture(rows)
+  // 配额为 0，只考察「冷却」本身。
+  const detail = renderForInjectionDetailed(text, PROFILE_SECTIONS, HEAT_HEADING, 5000, { today: HEAT_TODAY, hotDays: 45, minPerSection: 0 })
+  assert.ok(!detail.text.includes('删除目录'), 'a 60-day-old row is not injected')
+  assert.ok(text.includes('删除目录'), 'but the sentence is still in the document')
+  assert.strictEqual(detail.count, 5)
+  assert.strictEqual(detail.cold, 1, 'C = 生效条目总数 − 注入数')
+  // 文件被完整读回：热冷不是淘汰，一条都没少。
+  const parsed = parseProfile(text, PROFILE_SECTIONS)
+  assert.strictEqual(parsed.get('avoid').length, 1)
+  assert.strictEqual(parsed.get('preference').length, 5)
+  // 池子的构成：配额行是每个分区最热的那几条（冷条目也能进），填充行只给热条目。
+  const planned = planProfileInjection(
+    [...parsed.entries()].flatMap(([key, entries]) => entries.map((entry) => ({ ...entry, sectionKey: key }))),
+    { today: HEAT_TODAY, hotDays: 45, minPerSection: 2 },
+  )
+  assert.strictEqual(planned.total, 6)
+  assert.deepStrictEqual(planned.quotaRows.map((row) => row.id).sort(), ['avoid-1', 'pref-1', 'pref-2'])
+  assert.ok(planned.fillRows.every((row) => row.hot === true), 'the fill step never admits a cold row')
+  // 默认配额下它反而进得来：一个分区只有冷条目时，配额不让这一块整体消失。
+  const rescured = renderForInjectionDetailed(text, PROFILE_SECTIONS, HEAT_HEADING, 5000, { today: HEAT_TODAY, hotDays: 45, minPerSection: 2 })
+  assert.ok(rescured.text.includes('删除目录'), 'the quota keeps a one-row section from vanishing')
+  assert.strictEqual(rescured.quota, 1, 'that row counts as quota, not hot')
+})
+
+ok('profile heat: pinning a cold row puts it back at the top of the prompt', () => {
+  const rows = [
+    { section: 'avoid', id: 'avoid-1', text: '不要在没有确认绝对路径前删除目录', date: heatDaysAgo(60), confidence: 1 },
+  ]
+  for (let index = 0; index < 3; index += 1) {
+    rows.push({ section: 'preference', id: `pref-${index + 1}`, text: `稳定偏好第 ${index + 1} 条：先给结论再展开细节`, date: heatDaysAgo(index + 1), confidence: 0.9 })
+  }
+  const text = profileHeatFixture(rows)
+  const options = { today: HEAT_TODAY, hotDays: 45, minPerSection: 0 }
+  assert.ok(!renderForInjectionDetailed(text, PROFILE_SECTIONS, HEAT_HEADING, 5000, options).text.includes('删除目录'))
+  const pinned = setPinned(text, PROFILE_SECTIONS, 'avoid-1', true, { title: '用户画像' })
+  assert.strictEqual(pinned.changed, true)
+  const after = renderForInjectionDetailed(pinned.text, PROFILE_SECTIONS, HEAT_HEADING, 5000, options)
+  assert.ok(after.text.includes('删除目录'), 'pinning brings it back next round')
+  const bullets = after.text.split('\n').filter((line) => line.startsWith('- '))
+  assert.ok(bullets[0].includes('删除目录') && bullets[0].includes('[固定]'), 'and it is the first row, marked as pinned')
+  assert.strictEqual(after.hot, 4, 'a pinned row counts as hot')
+  assert.strictEqual(after.quota, 0, 'it needed no quota to get in')
+  assert.strictEqual(after.cold, 0)
+})
+
+ok('profile heat: the log line reports injected, hot, quota and cold from the real render', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-heat-log-'))
+  const paths = {
+    root: dir,
+    profileFile: path.join(dir, 'profile.md'),
+    personaFile: path.join(dir, 'persona.md'),
+    lessonsFile: path.join(dir, 'lessons.md'),
+    logDir: path.join(dir, 'logs'),
+  }
+  const rows = []
+  for (let index = 0; index < 4; index += 1) {
+    rows.push({ section: 'preference', id: `pref-${index + 1}`, text: `稳定偏好第 ${index + 1} 条：先给结论再展开细节`, date: heatDaysAgo(1), confidence: 0.8 })
+  }
+  for (let index = 0; index < 4; index += 1) {
+    rows.push({ section: 'style', id: `style-${index + 1}`, text: `沟通习惯第 ${index + 1} 条：直接给结果，不必逐条确认`, date: heatDaysAgo(2), confidence: 0.8 })
+  }
+  // 整个分区都老了：只有配额能把「雷区」留在提示词里。
+  for (let index = 0; index < 4; index += 1) {
+    rows.push({ section: 'avoid', id: `avoid-${index + 1}`, text: `雷区第 ${index + 1} 条：不要凭相对路径删除目录`, date: heatDaysAgo(90 + index), confidence: 0.9 })
+  }
+  fs.writeFileSync(paths.profileFile, profileHeatFixture(rows), 'utf8')
+  const config = composeConfig({}, { promptBudgetChars: 1200, profileHotDays: 45, profileMinPerSection: 2 })
+  const layers = renderLayers(paths, config, { date: HEAT_TODAY })
+  const layer = layers.layers.profile
+  assert.strictEqual(layer.total, 12)
+  assert.strictEqual(layer.count, injectedSections(layer.text)['稳定偏好'] + injectedSections(layer.text)['沟通习惯'] + injectedSections(layer.text)['雷区'])
+  assert.strictEqual(layer.count, layer.hot + layer.quota, 'N = H + Q')
+  assert.strictEqual(layer.cold, layer.total - layer.count, 'C = total − N')
+  assert.strictEqual(layer.quota, 2, 'only the quota rescues cold rows')
+  assert.strictEqual(injectedSections(layer.text)['雷区'], 2)
+  assert.strictEqual(
+    layer.logLine,
+    `profile: injected ${layer.count} (hot ${layer.hot}, quota ${layer.quota}, cold ${layer.cold})`,
+  )
+  assert.strictEqual(formatProfileInjectionLog(layer), layer.logLine, 'the panel and the log read the same numbers')
+  // 这一行真的写进了每轮日志。
+  const logs = []
+  const section = buildSectionText(paths, config, { date: HEAT_TODAY, log: (line) => logs.push(line) })
+  assert.ok(section.includes('## 与用户协作的已知偏好'))
+  assert.ok(logs.some((line) => /^profile: injected \d+ \(hot \d+, quota \d+, cold \d+\)$/.test(line)), logs.join('\n'))
+})
+
+ok('profile heat: the two knobs are validated, and a zero quota is a pure temperature order', () => {
+  assert.strictEqual(composeConfig({}, {}).profileHotDays, 45)
+  assert.strictEqual(composeConfig({}, {}).profileMinPerSection, 2)
+  assert.throws(() => composeConfig({}, { profileHotDays: 6 }), /profileHotDays/)
+  assert.throws(() => composeConfig({}, { profileHotDays: 366 }), /profileHotDays/)
+  assert.throws(() => composeConfig({}, { profileHotDays: 45.5 }), /profileHotDays/)
+  assert.throws(() => composeConfig({}, { profileMinPerSection: 1.5 }), /profileMinPerSection/)
+  assert.throws(() => composeConfig({}, { profileMinPerSection: -1 }), /profileMinPerSection/)
+  assert.throws(() => composeConfig({}, { profileMinPerSection: 11 }), /profileMinPerSection/)
+  assert.strictEqual(composeConfig({}, { profileMinPerSection: 0 }).profileMinPerSection, 0, 'zero is legal')
+  assert.strictEqual(composeConfig({}, { profileHotDays: 7 }).profileHotDays, 7)
+
+  // 配额 0：每个分区都不保留，注入顺序就是纯温度降序（置信度相同时看日期）。
+  const rows = [
+    { section: 'preference', id: 'pref-1', text: '偏好甲', date: heatDaysAgo(10), confidence: 0.9 },
+    { section: 'style', id: 'style-1', text: '习惯乙', date: heatDaysAgo(2), confidence: 0.9 },
+    { section: 'thinking', id: 'think-1', text: '模式丙', date: heatDaysAgo(20), confidence: 0.9 },
+  ]
+  const text = profileHeatFixture(rows)
+  const detail = renderForInjectionDetailed(text, PROFILE_SECTIONS, HEAT_HEADING, 5000, { today: HEAT_TODAY, hotDays: 45, minPerSection: 0 })
+  assert.strictEqual(detail.quota, 0, 'no quota, no quota rows')
+  assert.deepStrictEqual(detail.text.split('\n').slice(2), ['- [沟通习惯] 习惯乙', '- [稳定偏好] 偏好甲', '- [思维模式] 模式丙'])
+})
+
+ok('profile heat: the panel shows the injected/total line and marks cold rows', () => {
+  const code = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  let entry
+  globalThis.window = { __ModuleLoader__: { load: (registered) => { entry = registered } } }
+  new Function('window', code)(globalThis.window)
+  const noop = () => {}
+  const client = entry.factory((id) => (id === 'react'
+    ? { useState: () => [null, noop], useEffect: noop, useCallback: (fn) => fn, useMemo: (fn) => fn(), useRef: () => ({ current: 0 }) }
+    : { jsx: () => ({}), jsxs: () => ({}), Fragment: null }))
+  const dictionaries = {}
+  client.apply({
+    locale: { bind: () => (key) => key, register: (ns, dicts) => { dictionaries[ns] = dicts } },
+    effect: (fn) => { fn() },
+    slots: { inject: (_name, factory) => factory(), register: () => noop },
+  })
+  const t = (key) => dictionaries['persona-memory'].zh[key] ?? key
+  const options = { today: '2026-12-08', hotDays: 45 }
+
+  // 顶部统计行：注入 / 总数 / 冷却，三个数字都来自服务端那一次真实渲染。
+  assert.strictEqual(
+    client.profileStatLine(t, { enabled: true, count: 13, total: 156, cold: 143 }, 156),
+    '注入 13 条 / 共 156 条（冷却 143）',
+  )
+  assert.strictEqual(client.profileStatLine(t, { enabled: true, count: 0, total: 0 }, 0), '注入 0 条 / 共 0 条（冷却 0）')
+  assert.strictEqual(client.profileStatLine(t, { enabled: false }, 5), '注入已关闭（预算为 0）。')
+  assert.strictEqual(client.profileStatLine(t, undefined, 5), '', 'no server data, no invented number')
+
+  // 冷条目：徽标的判定与「详情」里的天数，两者用同一个日期口径。
+  const cold = { id: 'avoid-1', confidence: 1, lastVerified: '2026-10-01' }
+  assert.strictEqual(client.isColdEntry(cold, options), true)
+  assert.strictEqual(client.daysSinceText('2026-10-01', '2026-12-08'), 68)
+  assert.strictEqual(
+    client.profileDetailText({ ...cold, text: '不要凭相对路径删除目录' }, t, options),
+    'avoid-1 · 最后确认 2026-10-01（已 68 天）',
+  )
+  assert.strictEqual(client.isColdEntry({ ...cold, pinned: true }, options), false, 'pinning is the brake')
+  assert.strictEqual(client.isColdEntry({ id: 'pref-1', lastVerified: '2026-12-05' }, options), false)
+  assert.ok(!client.profileDetailText({ id: 'pref-1', lastVerified: '2026-12-05' }, t, options).includes('最后确认'))
+  // 设置页的保存 patch 是白名单式的：两个新字段必须一起提交，否则会出现「页面上
+  // 改了、保存时被悄悄丢掉」——这是这张表单最容易回退的一步。
+  assert.ok(code.includes('profileHotDays: Number(draft.profileHotDays)'), 'the settings patch carries the hot window')
+  assert.ok(code.includes('profileMinPerSection: Number(draft.profileMinPerSection)'), 'the settings patch carries the quota')
+  delete globalThis.window
 })
 
 await Promise.all(pending)
