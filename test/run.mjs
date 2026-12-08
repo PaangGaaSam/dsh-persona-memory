@@ -21,6 +21,7 @@ import {
   describeLessons,
   emptyLessons,
   formatDailyLesson,
+  isProtectedLesson,
   LESSON_EXP_OVERFLOW,
   LESSON_LIMITS,
   lessonsForScope,
@@ -3773,8 +3774,9 @@ ok('lessons: a full pool replaces only the oldest automatic methodology', () => 
   const after = parseLessons(next.text)
   assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp, 'the pool stays at its cap')
   assert.strictEqual(after.get('archive').length, 1)
-  // 最近确认日最早的那条先走（近似「最久未命中」）。
-  assert.strictEqual(after.get('archive')[0].id, 'exp-1')
+  // 最近确认日最早的那条先走（近似「最久未命中」）。exp-1 是程序性红线
+  // （「先看…再决定…」），被 isProtectedLesson 跳过，exp-2 才是最早的可淘汰条目。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-2')
   assert.strictEqual(after.get('archive')[0].method, true, 'the archive keeps the methodology marker')
   assert.ok(after.get('archive')[0].invalidReason.includes('满池替换：被 exp-26 取代'), after.get('archive')[0].invalidReason)
   const added = after.get('exp').find((entry) => entry.id === 'exp-26')
@@ -3791,7 +3793,9 @@ ok('lessons: a full pool replaces only the oldest automatic methodology', () => 
   assert.deepStrictEqual(rows.map((row) => row.action).sort(), ['archive', 'promote'])
   assert.ok(rows.every((row) => row.layer === 'lessons'))
   assert.deepStrictEqual(assertAppendOnly(text, next.text), [], 'only the victim moved to the archive')
-  assert.strictEqual(parseLessons(next.text).get('exp').filter((entry) => entry.id === before.get('exp')[0].id).length, 0)
+  assert.strictEqual(parseLessons(next.text).get('exp').filter((entry) => entry.id === 'exp-2').length, 0)
+  // 被保护的红线 exp-1 一个字节都没动。
+  assert.ok(parseLessons(next.text).get('exp').some((entry) => entry.id === 'exp-1'))
 })
 
 ok('lessons: an automatic methodology overflows a human pool instead of displacing a human entry', () => {
@@ -3850,9 +3854,11 @@ ok('lessons: a full automatic pool replaces the least recently confirmed entry',
   assert.strictEqual(next.archived, 1)
   const after = parseLessons(next.text)
   assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp, 'the pool still holds 25 rows')
-  assert.strictEqual(after.get('archive')[0].id, 'exp-1', 'the row with the oldest [确认] goes first')
-  assert.strictEqual(after.get('archive')[0].text, FULL_POOL_EXPERIENCES[0], 'the retired sentence is kept verbatim')
+  assert.strictEqual(after.get('archive')[0].id, 'exp-2', 'the oldest *unprotected* row goes first')
+  // exp-1 命中「先…再」程序性红线，退出自动替换的候选；原文仍留在池子里。
+  assert.strictEqual(after.get('archive')[0].text, FULL_POOL_EXPERIENCES[1], 'the retired sentence is kept verbatim')
   assert.strictEqual(after.get('archive')[0].invalidReason, '满池替换：被 exp-26 取代')
+  assert.ok(after.get('exp').some((entry) => entry.id === 'exp-1' && entry.text === FULL_POOL_EXPERIENCES[0]), 'the red line is not displaced')
   assert.ok(after.get('exp').some((entry) => entry.id === 'exp-26' && entry.text === '先写出最小复现再动实现'), 'the new row takes the freed slot')
   assert.deepStrictEqual(next.changes.map((change) => change.action), ['archive', 'add'], 'both decisions are audited')
   assert.deepStrictEqual(assertAppendOnly(text, next.text), [])
@@ -3901,8 +3907,9 @@ ok('lessons: a full mixed pool retires a plain experience before any methodology
   assert.strictEqual(next.dropped, 0)
   const after = parseLessons(next.text)
   assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp)
-  // exp-1..5 的确认日最早，但被作废的必须是普通经验 exp-6。
-  assert.strictEqual(after.get('archive')[0].id, 'exp-6')
+  // exp-1..5 的确认日最早，但被作废的必须是普通经验：exp-6 是「先看…再决定…」
+  // 程序性红线（受保护，跳过），exp-7 才是最早的可淘汰普通经验。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-7')
   assert.strictEqual(after.get('archive')[0].method, false)
   const archivedIds = new Set(after.get('archive').map((entry) => entry.id))
   for (const id of methodIds) {
@@ -3911,7 +3918,7 @@ ok('lessons: a full mixed pool retires a plain experience before any methodology
     assert.ok(kept !== undefined && kept.method === true, `methodology ${id} stays live`)
   }
   assert.deepStrictEqual(next.changes.map((change) => change.action), ['archive', 'add'])
-  assert.strictEqual(next.changes[0].id, 'exp-6')
+  assert.strictEqual(next.changes[0].id, 'exp-7')
   assert.deepStrictEqual(assertAppendOnly(text, next.text), [])
 })
 
@@ -3966,7 +3973,8 @@ ok('lessons: a human-written near-duplicate is never merged, an automatic row is
   assert.strictEqual(next.dropped, 0)
   const after = parseLessons(next.text)
   assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp)
-  assert.strictEqual(after.get('archive')[0].id, 'exp-1', 'the oldest automatic row is the victim')
+  // exp-1 是「先看…再决定…」程序性红线（受保护），最老的可淘汰自动条目是 exp-2。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-2', 'the oldest unprotected automatic row is the victim')
   assert.ok(after.get('archive').every((entry) => entry.source === 'auto'))
   const humanAfter = after.get('exp').find((entry) => entry.id === humanBefore.id)
   assert.ok(humanAfter !== undefined, 'the human row is still live')
@@ -4020,16 +4028,18 @@ ok('lessons: a fully human pool overflows to 32, then the oldest human row is re
   const after = parseLessons(capped.text)
   assert.strictEqual(after.get('exp').length, LESSON_EXP_OVERFLOW, 'the pool stays at the hard cap')
   assert.strictEqual(after.get('archive').length, 1)
-  // 25 条人写的都确认于同一天，id 最小者就是最久未确认的那条。
-  assert.strictEqual(after.get('archive')[0].id, 'exp-1')
+  // 25 条人写的都确认于同一天，id 最小者就是最久未确认的那条；但 exp-1 是「先看…
+  // 再决定…」程序性红线，被保护跳过，exp-2 才是实际被淘汰的人写条目。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-2')
   assert.strictEqual(after.get('archive')[0].source, 'human', 'at the hard cap a human row may be retired')
   assert.strictEqual(after.get('archive')[0].invalidReason, '溢出替换：被 exp-33 取代')
   const capture = capped.changes.find((change) => change.action === 'archive')
   assert.ok(capture.note.includes('自动淘汰人写条目'), capture.note)
   assert.deepStrictEqual(capped.changes.map((change) => change.action), ['archive', 'add'])
   assert.deepStrictEqual(assertAppendOnly(current, capped.text), [])
-  // 其余人写条目原句全部保留。
-  for (const sentence of FULL_POOL_EXPERIENCES.slice(1)) {
+  // 其余人写条目原句全部保留，包括被保护下来的 exp-1。
+  for (const sentence of FULL_POOL_EXPERIENCES) {
+    if (sentence === FULL_POOL_EXPERIENCES[1]) continue
     assert.ok(after.get('exp').some((entry) => entry.text === sentence), `${sentence} is still live`)
   }
 })
@@ -5693,8 +5703,9 @@ ok('methodology: a full pool replaces only an automatic methodology', async () =
   const after = parseLessons(fs.readFileSync(fx.paths.lessonsFile, 'utf8'))
   assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp, 'the pool stays at its cap')
   assert.strictEqual(after.get('archive').length, 1)
-  // 最早确认的那条自动方法论先走（近似「最久未命中」）。
-  assert.strictEqual(after.get('archive')[0].id, 'exp-1')
+  // 最早确认的那条自动方法论先走；exp-1 是「先看…再决定…」程序性红线，被保护跳过，
+  // 所以实际被淘汰的是 exp-2。
+  assert.strictEqual(after.get('archive')[0].id, 'exp-2')
   assert.strictEqual(after.get('archive')[0].method, true)
   assert.strictEqual(after.get('archive')[0].source, 'auto')
   const humanRow = after.get('exp').find((entry) => entry.text === humanText)
@@ -6351,7 +6362,7 @@ ok('upscale: dry-run writes the report and never touches profile.md', async () =
   assert.ok(report.includes('沟通上要短、要结论、要可执行'), 'the generalized sentence is in the report')
   assert.strictEqual(report.split('\n').filter((line) => line.startsWith('- [吸收] pref-')).length, 3)
   assert.ok(report.includes('用户通常只看结论'), 'the absorbed originals stay verbatim in the report')
-  assert.ok(logs.includes('upscale(dry-run): 1 groups, 3 rows proposed → history/upscale-2026-12-08.md'))
+  assert.ok(logs.includes('upscale(dry-run): profile 1 groups + lessons 0 groups, 3 rows proposed → history/upscale-2026-12-08.md'))
   assert.strictEqual(fs.readFileSync(paths.profileFile, 'utf8'), text, 'dry-run never writes a memory file')
 })
 
@@ -6853,6 +6864,236 @@ ok('http: GET /persona-memory/projects returns the generated table, and only onc
   assert.strictEqual(JSON.parse(second.body).generated, false, 'a second request never regenerates the file')
   assert.strictEqual((await call('POST')).status, 405)
   assert.strictEqual((await call('GET', '10.1.2.3')).status, 403)
+})
+
+// ── 红线保护 + 单轮新增上限 + 教训上卷 ────────────────────────────────────────
+
+/** 手写一份教训文档：这几组测试需要精确控制「谁最老、谁受保护、谁是 rule」。 */
+function lessonsDocFor(rows) {
+  const lines = ['---', 'version: 1', 'updatedAt: 2026-12-01T00:00:00.000Z', 'title: 教训', '---', '',
+    '## 铁律', '', '## 时效经验', '']
+  for (const row of rows) {
+    const parts = [`- [${row.id}]`, '[作用域 全局]']
+    if (row.source === 'auto') parts.push('[来源 自动]')
+    if (row.source === 'human') parts.push('[来源 人]')
+    if (row.overflow === true) parts.push('[溢出]')
+    if (typeof row.confirmed === 'string' && row.confirmed.length > 0) parts.push(`[确认 ${row.confirmed}]`)
+    parts.push(row.text)
+    lines.push(parts.join(' '))
+  }
+  lines.push('', '## 已作废', '')
+  return lines.join('\n')
+}
+
+ok('lessons: isProtectedLesson catches bans, procedures and keywords without over-protecting', () => {
+  // 三类判据各命中一次：禁令、程序性红线、明写「红线/不可逆」。
+  assert.strictEqual(isProtectedLesson('禁止把密钥写进日志'), true)
+  assert.strictEqual(isProtectedLesson('别急着提交代码'), true)
+  assert.strictEqual(isProtectedLesson('先查进程启动时间，再决定是不是用户操作'), true)
+  assert.strictEqual(isProtectedLesson('这一条是红线：写盘前必须校验 append-only'), true)
+  assert.strictEqual(isProtectedLesson('删数据属于不可逆操作'), true)
+  // 收条目也收字符串：选择器传条目，测试/报告直接问一句话。
+  assert.strictEqual(isProtectedLesson({ text: '不要自动推送代码' }), true)
+  // 「特别 / 区别 / 分别」里的「别」不是禁令，普通陈述不能被误保护。
+  assert.strictEqual(isProtectedLesson('区别在于客户端构建方式'), false)
+  assert.strictEqual(isProtectedLesson('特别长的回复要拆成几段'), false)
+  assert.strictEqual(isProtectedLesson('PowerShell 写 json 会带 BOM'), false)
+  assert.strictEqual(isProtectedLesson('改完注入顺序要跑一遍预算测试'), false)
+})
+
+ok('lessons: overflow eviction at the hard cap skips a protected red line', () => {
+  const rows = [{ id: 'exp-1', source: 'human', confirmed: '2026-01-10', text: '先查进程启动时间再判断是不是用户操作' }]
+  for (let index = 2; index <= 32; index += 1) {
+    rows.push({ id: `exp-${index}`, source: 'human', confirmed: '2026-01-10', text: `普通经验第 ${index} 条：核对配置项 ${index}` })
+  }
+  const text = lessonsDocFor(rows)
+  const before = parseLessons(text).get('exp')
+  assert.strictEqual(before.length, LESSON_EXP_OVERFLOW)
+  assert.strictEqual(isProtectedLesson(before[0]), true)
+  const result = applyLessonSuggestions(text, [{ section: 'exp', text: '新增经验：端口占用要先登记', scope: '全局' }], { date: '2026-02-20' })
+  assert.strictEqual(result.added, 1, result.error)
+  assert.strictEqual(result.archived, 1)
+  const after = parseLessons(result.text)
+  assert.strictEqual(after.get('exp').length, LESSON_EXP_OVERFLOW, 'the pool stays at the cap')
+  assert.strictEqual(after.get('archive')[0].id, 'exp-2', 'the oldest unprotected row is the victim')
+  assert.ok(after.get('exp').some((entry) => entry.id === 'exp-1'), 'the protected red line stays live')
+})
+
+ok('lessons: when every candidate is protected the cap is exceeded by one and nothing is archived', () => {
+  const rows = []
+  for (let index = 1; index <= 32; index += 1) {
+    rows.push({ id: `exp-${index}`, source: 'human', confirmed: '2026-01-10', text: `第 ${index} 条：先核对配置再重启服务` })
+  }
+  const text = lessonsDocFor(rows)
+  const parsed = parseLessons(text).get('exp')
+  assert.strictEqual(parsed.length, LESSON_EXP_OVERFLOW)
+  assert.ok(parsed.every((entry) => isProtectedLesson(entry)), 'every row is protected')
+  const result = applyLessonSuggestions(text, [{ section: 'exp', text: '迁移端口前先量体积再动手', scope: '全局' }], { date: '2026-02-20' })
+  assert.strictEqual(result.added, 1, result.error)
+  assert.strictEqual(result.archived, 0, 'nothing is archived when every candidate is protected')
+  assert.ok(result.notes.some((note) => note.includes('overflow: all candidates protected, cap exceeded (32)')), result.notes.join(' | '))
+  const after = parseLessons(result.text)
+  assert.strictEqual(after.get('exp').length, LESSON_EXP_OVERFLOW + 1, 'the cap is exceeded by exactly one')
+  assert.strictEqual(after.get('archive').length, 0)
+  // 再涨就不是「+1」而是无界增长：下一条推迟，并留下可读日志。
+  const again = applyLessonSuggestions(result.text, [{ section: 'exp', text: '另一条新增：记录端口变更', scope: '全局' }], { date: '2026-02-21' })
+  assert.strictEqual(again.added, 0)
+  assert.strictEqual(parseLessons(again.text).get('exp').length, LESSON_EXP_OVERFLOW + 1)
+  assert.ok(again.notes.some((note) => note.includes('cap exceeded (33)')), again.notes.join(' | '))
+})
+
+ok('lessons: automatic replacement skips protected rows and retires the next oldest automatic one', () => {
+  const rows = [{ id: 'exp-1', source: 'auto', confirmed: '2026-01-01', text: '不要自动推送代码，提交和推送分开' }]
+  for (let index = 2; index <= LESSON_LIMITS.exp; index += 1) {
+    rows.push({ id: `exp-${index}`, source: 'auto', confirmed: `2026-01-${String(index).padStart(2, '0')}`, text: `自动经验第 ${index} 条：核对配置项 ${index}` })
+  }
+  const text = lessonsDocFor(rows)
+  const result = applyLessonSuggestions(text, [{ section: 'exp', text: '新经验：发布清单逐项勾选', scope: '全局' }], { date: '2026-02-20' })
+  assert.strictEqual(result.added, 1, result.error)
+  assert.strictEqual(result.archived, 1)
+  assert.strictEqual(result.overflow, 0, 'a normal replacement frees the slot; this is not overflow')
+  const after = parseLessons(result.text)
+  assert.strictEqual(after.get('exp').length, LESSON_LIMITS.exp)
+  assert.strictEqual(after.get('archive')[0].id, 'exp-2', 'the protected exp-1 is skipped')
+  assert.ok(after.get('exp').some((entry) => entry.id === 'exp-1'), 'the protected automatic row survives')
+})
+
+ok('lessons: one run adds at most lessonsMaxNewPerRun experiences and keeps the rest as deferred', () => {
+  const suggestions = [
+    '构建前先清理 dist 目录',
+    '改数据库迁移前先跑 dry-run',
+    '日志级别默认用 info',
+    '端口冲突先查占用进程',
+    '写状态文件用 UTF-8 无 BOM',
+    '长会话按 token 预算截断',
+    '沙箱拒绝先看 ACL 记录',
+    '重试只对幂等操作开放',
+  ].map((text) => ({ section: 'exp', text, scope: '全局', anchor: { date: '2026-12-08', session: 'session-cap', note: '一次涌入' } }))
+  const result = applyLessonSuggestions(emptyLessons(), suggestions, { date: '2026-12-08' })
+  assert.strictEqual(result.added, 3, result.error)
+  assert.strictEqual(result.addedExp, 3)
+  assert.strictEqual(parseLessons(result.text).get('exp').length, 3, 'the rest never reaches the file')
+  assert.strictEqual(result.deferred.length, 5)
+  assert.deepStrictEqual(result.deferred.map((row) => row.text), suggestions.slice(3).map((row) => row.text))
+  assert.ok(result.notes.includes('lessons: 5 suggestions deferred (cap=3)'), result.notes.join(' | '))
+  // 配置：默认 3，范围 1–10；超出范围必须拒绝启动，而不是悄悄变成 0 或 100。
+  assert.strictEqual(composeConfig({}, {}).lessonsMaxNewPerRun, 3)
+  assert.strictEqual(composeConfig({}, { lessonsMaxNewPerRun: 10 }).lessonsMaxNewPerRun, 10)
+  assert.ok(EDITABLE_KEYS.includes('lessonsMaxNewPerRun'))
+  assert.throws(() => composeConfig({}, { lessonsMaxNewPerRun: 0 }), /lessonsMaxNewPerRun/)
+  assert.throws(() => composeConfig({}, { lessonsMaxNewPerRun: 11 }), /lessonsMaxNewPerRun/)
+})
+
+ok('upscale: the lessons 时效经验 section is upscaled in dry-run, lessons.md is byte-identical', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-lessons-'))
+  const paths = digestPathsFor(root, path.join(root, 'sessions'))
+  const text = lessonsDocFor([
+    { id: 'exp-1', source: 'human', confirmed: '2026-11-01', text: '改完代码跑一遍测试' },
+    { id: 'exp-2', source: 'human', confirmed: '2026-11-02', text: '改注入顺序前跑预算测试' },
+    { id: 'exp-3', source: 'human', confirmed: '2026-11-03', text: '客户端构建后跑冒烟测试' },
+  ])
+  fs.writeFileSync(paths.lessonsFile, text, 'utf8')
+  const ctx = upscaleCtx({
+    upscale: [{
+      keep_text: '每次改动后都要跑测试：预算测试与冒烟测试都要覆盖',
+      absorb: ['exp-1', 'exp-2', 'exp-3'],
+      why: '都在说跑测试',
+    }],
+  })
+  const logs = []
+  const result = await upscaleStage(
+    ctx,
+    { upscaleEnabled: true, upscaleMode: 'dry-run', upscaleMinGroup: 3, upscaleMaxGroups: 5 },
+    paths,
+    '2026-12-08',
+    (message) => logs.push(message),
+    (message) => logs.push(message),
+  )
+  assert.strictEqual(result.groups, 1, result.reasons.join('；'))
+  assert.strictEqual(result.lessonsGroups, 1)
+  assert.strictEqual(result.profileGroups, 0)
+  assert.strictEqual(result.rows, 3)
+  const report = fs.readFileSync(path.join(root, 'history', 'upscale-2026-12-08.md'), 'utf8')
+  assert.ok(report.includes('## 时效经验（建议 1 组，涉及 3 条）'), report)
+  assert.strictEqual(report.split('\n').filter((line) => line.startsWith('- [吸收] exp-')).length, 3)
+  assert.ok(report.includes('改注入顺序前跑预算测试'), 'the absorbed originals stay verbatim in the report')
+  assert.strictEqual(fs.readFileSync(paths.lessonsFile, 'utf8'), text, 'dry-run never writes lessons.md')
+  assert.ok(
+    logs.includes('upscale(dry-run): profile 0 groups + lessons 1 groups, 3 rows proposed → history/upscale-2026-12-08.md'),
+    logs.join('\n'),
+  )
+})
+
+ok('upscale: lesson groups with red lines, rules or a missing action word are rejected and counted', async () => {
+  const index = new Map([
+    ['exp-1', { id: 'exp-1', text: '改完代码跑一遍测试', sectionKey: 'exp' }],
+    ['exp-2', { id: 'exp-2', text: '构建客户端后刷新页面', sectionKey: 'exp' }],
+    ['exp-3', { id: 'exp-3', text: '灰度发布要人工确认', sectionKey: 'exp' }],
+    ['exp-4', { id: 'exp-4', text: '不要直接改线上表结构', sectionKey: 'exp' }],
+    ['rule-1', { id: 'rule-1', text: '删除任何文件前必须确认绝对路径', sectionKey: 'rule' }],
+  ])
+  const keep = '改动前跑一遍测试，构建客户端后刷新页面'
+  const redline = planUpscale({ keep_text: keep, absorb: ['exp-1', 'exp-2', 'exp-4'] }, index, { minGroup: 3, kind: 'lessons' })
+  assert.strictEqual(redline.ok, false)
+  assert.ok(/红线|保护/.test(redline.reason), redline.reason)
+  const rule = planUpscale({ keep_text: keep, absorb: ['exp-1', 'exp-2', 'rule-1'] }, index, { minGroup: 3, kind: 'lessons' })
+  assert.strictEqual(rule.ok, false)
+  assert.ok(rule.reason.includes('铁律'), rule.reason)
+  const missing = planUpscale({ keep_text: keep, absorb: ['exp-1', 'exp-2', 'exp-3'] }, index, { minGroup: 3, kind: 'lessons' })
+  assert.strictEqual(missing.ok, false)
+  assert.ok(missing.reason.includes('归纳句丢失了 exp-3 的动作或对象（信息减少）'), missing.reason)
+
+  // 走一遍阶段：模型越界引用红线 → 整组拒绝并计入 rejected；好组照常进报告。
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-lessons-reject-'))
+  const paths = digestPathsFor(root, path.join(root, 'sessions'))
+  const text = lessonsDocFor([
+    { id: 'exp-1', source: 'human', confirmed: '2026-11-01', text: '改完代码跑一遍测试' },
+    { id: 'exp-2', source: 'human', confirmed: '2026-11-02', text: '构建客户端后刷新页面' },
+    { id: 'exp-3', source: 'human', confirmed: '2026-11-03', text: '灰度发布要人工确认' },
+    { id: 'exp-4', source: 'human', confirmed: '2026-11-04', text: '不要直接改线上表结构' },
+  ])
+  fs.writeFileSync(paths.lessonsFile, text, 'utf8')
+  const goodKeep = '改动前先跑测试并构建，发布前人工确认'
+  const ctx = upscaleCtx({
+    upscale: [
+      { keep_text: '改动前跑一遍测试，构建客户端后刷新页面，不要直接改线上表结构', absorb: ['exp-1', 'exp-2', 'exp-4'], why: '越界引用红线' },
+      { keep_text: goodKeep, absorb: ['exp-1', 'exp-2', 'exp-3'], why: '同一主题' },
+    ],
+  })
+  const result = await upscaleStage(
+    ctx,
+    { upscaleEnabled: true, upscaleMode: 'dry-run', upscaleMinGroup: 3, upscaleMaxGroups: 5 },
+    paths,
+    '2026-12-08',
+    () => {},
+    () => {},
+  )
+  assert.strictEqual(result.rejected, 1, result.reasons.join('；'))
+  assert.ok(result.reasons.some((reason) => /红线|保护/.test(reason)), result.reasons.join('；'))
+  assert.strictEqual(result.groups, 1)
+  assert.strictEqual(result.lessonsGroups, 1)
+  const report = fs.readFileSync(path.join(root, 'history', 'upscale-2026-12-08.md'), 'utf8')
+  assert.ok(report.includes('## 时效经验（建议 1 组，涉及 3 条）'), report)
+  assert.strictEqual(fs.readFileSync(paths.lessonsFile, 'utf8'), text)
+})
+
+ok('upscale: mode off makes no model call and writes no lesson report either', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-lessons-off-'))
+  const paths = digestPathsFor(root, path.join(root, 'sessions'))
+  const text = lessonsDocFor([
+    { id: 'exp-1', source: 'human', confirmed: '2026-11-01', text: '改完代码跑一遍测试' },
+    { id: 'exp-2', source: 'human', confirmed: '2026-11-02', text: '改注入顺序前跑预算测试' },
+    { id: 'exp-3', source: 'human', confirmed: '2026-11-03', text: '客户端构建后跑冒烟测试' },
+  ])
+  fs.writeFileSync(paths.lessonsFile, text, 'utf8')
+  const ctx = upscaleCtx({ upscale: [] })
+  const logs = []
+  const result = await upscaleStage(ctx, { upscaleEnabled: true, upscaleMode: 'off' }, paths, '2026-12-08', (message) => logs.push(message))
+  assert.strictEqual(result.groups, 0)
+  assert.strictEqual(ctx.calls(), 0, 'no model call in off mode, including the lessons target')
+  assert.ok(logs.includes('upscale: skipped (off)'))
+  assert.strictEqual(fs.existsSync(path.join(root, 'history', 'upscale-2026-12-08.md')), false)
+  assert.strictEqual(fs.readFileSync(paths.lessonsFile, 'utf8'), text)
 })
 
 await Promise.all(pending)
