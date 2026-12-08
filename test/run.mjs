@@ -6,7 +6,7 @@ import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
 import { collectSessions, decodeSessionLog, parseSessionLog, readSessionFile, scanIncremental } from '../lib/collector.js'
 import { composeConfig, EDITABLE_KEYS, loadOverrides, publicConfig, saveOverrides } from '../lib/config.js'
-import { applyMerges, assertNoRewrite, CONSOLIDATE_LIMITS, parseMergeGroups, planMerge, renderMergeContinuation } from '../lib/consolidate.js'
+import { applyMerges, assertNoRewrite, CONSOLIDATE_LIMITS, oppositeStanceConflict, parseMergeGroups, parseUpscaleGroups, planMerge, planUpscale, polarityConflict, profileConflictIds, renderMergeContinuation, stanceOf } from '../lib/consolidate.js'
 import { backupDocument, listHistory, restoreHistory } from '../lib/history.js'
 import { describeDocument, describeProfileArchive, documentsPayload, personaInjection, readJsonBody, registerRoutes } from '../lib/http.js'
 import { ensureIdentity, identityInputs, parseIdentity, readIdentity } from '../lib/identity.js'
@@ -60,7 +60,7 @@ import {
   renderPersonaInjection,
   setPinned,
 } from '../lib/profile.js'
-import { extractJson, extractJsonReport, LESSONS_MAX_OUTPUT_TOKENS, LESSONS_MAX_SUGGESTIONS, lessonsStage, parseCard, parseDaily, parseDailyObservations, parseLessonSuggestions, parsePersonaSuggestions, parseSuggestions, personaPrompt, PERSONA_SYSTEM, readRecentDailyObservations, renderDaily, runDigest, sessionKey, evidenceFromCites, detectConsequenceSignals, STAGE1_SYSTEM } from '../lib/digest.js'
+import { extractJson, extractJsonReport, LESSONS_MAX_OUTPUT_TOKENS, LESSONS_MAX_SUGGESTIONS, lessonsStage, parseCard, parseDaily, parseDailyObservations, parseLessonSuggestions, parsePersonaSuggestions, parseSuggestions, personaPrompt, PERSONA_SYSTEM, readRecentDailyObservations, renderDaily, runDigest, sessionKey, evidenceFromCites, detectConsequenceSignals, STAGE1_SYSTEM, upscaleStage } from '../lib/digest.js'
 import { addManualFact, addAutoFact, archiveFact, assertFactsAppendOnly, confirmFact, describeFacts, effectiveConfidence, effectiveSource, emptyFacts, FACT_STALE_DAYS, parseFacts, searchFacts, supersedeFact, tidyFacts } from '../lib/facts.js'
 import { appendChange, describeChanges, readChanges, summarizeChanges } from '../lib/changes.js'
 import { appendEvent, assertEventsAppendOnly, emptyEvents, eventStats, nextEventId, parseEvents, readEvents, renderEventLine } from '../lib/events.js'
@@ -6192,6 +6192,375 @@ ok('consolidate: a failed model call only warns and the rest of the digest still
   assert.strictEqual(report.consolidate.failed, 1)
   assert.ok(warnings.some((message) => message.includes('consolidate: skipped')), warnings.join('\n'))
   assert.strictEqual(fs.readFileSync(paths.profileFile, 'utf8'), profile, 'a failed merge never rewrites the profile')
+})
+
+// ── polarity gate + upscale (dry-run) ────────────────────────────────────────
+
+/** 手写一份画像：只放「稳定偏好」，避免 applySuggestions 的相似度合并干扰措辞。 */
+function profileWithPreferences(lines) {
+  return [
+    '---', 'version: 12', 'updatedAt: 2026-12-01T00:00:00.000Z', 'title: 用户画像', '---', '',
+    '## 手动锁定', '', '## 稳定偏好', '',
+    ...lines,
+    '', '## 沟通习惯', '', '## 思维模式', '', '## 雷区', '',
+  ].join('\n')
+}
+
+function preferenceLine(index, text, options = {}) {
+  const pinned = options.pinned === true ? ' [P1]' : ''
+  const date = options.date ?? '2026-11-01'
+  return `- [pref-${index}]${pinned} [置信度 0.80] [最后验证 ${date}] ${text}`
+}
+
+/** 只认「上卷器」的假模型；返回值原样 JSON 化，Error 直接抛。 */
+function upscaleCtx(answer) {
+  let calls = 0
+  return {
+    calls: () => calls,
+    llm: {
+      stream: async function* (request) {
+        const system = request.messages[0].content[0].text
+        if (!system.includes('上卷器')) {
+          yield { type: 'text', text: '{}' }
+          return
+        }
+        calls += 1
+        const value = typeof answer === 'function' ? answer(request) : answer
+        if (value instanceof Error) throw value
+        yield { type: 'text', text: JSON.stringify(value) }
+      },
+    },
+  }
+}
+
+const PREF_34 = '用户把「提交」和「推送」区分为两个独立动作，只说「提交」时不期望助手自动执行 push'
+const PREF_51 = '用户偏好把主动权交给助手、能少参与就少参与，倾向让模型自动执行、人只审核'
+
+ok('consolidate: the polarity gate rejects the real pref-34/pref-51 pair and leaves bytes untouched', () => {
+  const index = new Map([
+    ['pref-34', { id: 'pref-34', text: PREF_34, sectionKey: 'preference', pinned: false }],
+    ['pref-51', { id: 'pref-51', text: PREF_51, sectionKey: 'preference', pinned: false }],
+  ])
+  const verdict = planMerge({ keep: 'pref-34', absorb: ['pref-51'], why: '都提到助手自动执行' }, index)
+  assert.strictEqual(verdict.ok, false)
+  assert.ok(verdict.reason.includes('极性'), verdict.reason)
+  // 谁当 keep 都不行：极性冲突和保留者裁决是两件事。
+  assert.strictEqual(planMerge({ keep: 'pref-51', absorb: ['pref-34'] }, index).ok, false)
+
+  const text = profileWithPreferences([
+    preferenceLine(34, PREF_34, { date: '2026-11-25' }),
+    preferenceLine(51, PREF_51, { date: '2026-12-07' }),
+  ])
+  const result = applyMerges({ kind: 'profile', text }, [
+    { keep: 'pref-34', absorb: ['pref-51'], why: '都提到助手自动执行' },
+  ], '2026-12-08', 'preference')
+  assert.strictEqual(result.changed, false)
+  assert.strictEqual(result.groups, 0)
+  assert.strictEqual(result.rejected, 1)
+  assert.strictEqual(result.polarityRejected, 1, 'the rejection is counted separately for the run log')
+  assert.ok(result.reasons[0].includes('极性'), result.reasons.join('；'))
+  assert.strictEqual(result.text, text, 'a rejected group never rewrites the document')
+})
+
+ok('consolidate: the polarity gate does not block two positive entries sharing content words', () => {
+  const left = '偏好把主动权交给助手，倾向让模型自动执行'
+  const right = '希望助手自动执行，减少人工逐步确认'
+  assert.strictEqual(polarityConflict(left, right), null)
+  assert.strictEqual(stanceOf(left), 1)
+  assert.strictEqual(stanceOf(right), 1)
+  const text = profileWithPreferences([preferenceLine(1, left), preferenceLine(2, right)])
+  const result = applyMerges({ kind: 'profile', text }, [
+    { keep: 'pref-2', absorb: ['pref-1'], why: '同一件事' },
+  ], '2026-12-08', 'preference')
+  assert.strictEqual(result.groups, 1, result.reasons.join('；'))
+  assert.strictEqual(result.polarityRejected, 0)
+  assert.ok(result.text.includes('  [合并自] pref-2（2026-12-08 语义重复）'), 'the earlier confirmation (pref-1) is the survivor')
+})
+
+ok('http: opposite-stance rows carry conflict in the projection while the file stays byte-identical', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-conflict-'))
+  const paths = {
+    root: dir,
+    dailyDir: path.join(dir, 'daily'),
+    logDir: path.join(dir, 'logs'),
+    profileFile: path.join(dir, 'profile.md'),
+    personaFile: path.join(dir, 'persona.md'),
+    lessonsFile: path.join(dir, 'lessons.md'),
+    factsFile: path.join(dir, 'facts.md'),
+    identityFile: path.join(dir, 'identity.json'),
+    stateFile: path.join(dir, 'state.json'),
+    lockFile: path.join(dir, '.lock'),
+  }
+  fs.mkdirSync(paths.dailyDir, { recursive: true })
+  const text = profileWithPreferences([
+    preferenceLine(1, '不要自动推送代码，提交和推送分开', { date: '2026-11-10' }),
+    preferenceLine(2, '倾向让模型自动执行推送', { date: '2026-11-11' }),
+    // 同分区、同主题但两句都正向：不是冲突，不能一起标。
+    preferenceLine(3, '用户希望回复先给结论', { date: '2026-11-12' }),
+    preferenceLine(4, '用户偏好短回答，先给结论', { date: '2026-11-13' }),
+  ])
+  fs.writeFileSync(paths.profileFile, text, 'utf8')
+  const payload = documentsPayload(paths, composeConfig({}, {}), {})
+  const entries = payload.documents.profile.sections.find((section) => section.key === 'preference').entries
+  const marked = entries.filter((entry) => entry.conflict === true).map((entry) => entry.id).sort()
+  assert.deepStrictEqual(marked, ['pref-1', 'pref-2'], 'both sides of the conflict are marked')
+  // 冲突只活在投影里：文件一个字节都不改，也不多出字段。
+  assert.strictEqual(fs.readFileSync(paths.profileFile, 'utf8'), text)
+  assert.ok(!text.includes('conflict'))
+  // 反向/同向都不算冲突：一条禁令和一条无关的要求不是同一主题。
+  assert.strictEqual(oppositeStanceConflict('不要用表格', '倾向先给结论'), null)
+  assert.strictEqual(oppositeStanceConflict('用户希望回复先给结论', '用户偏好短回答'), null)
+  assert.deepStrictEqual([...profileConflictIds(text)].sort(), ['pref-1', 'pref-2'])
+})
+
+ok('upscale: dry-run writes the report and never touches profile.md', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-'))
+  const paths = digestPathsFor(root, path.join(root, 'sessions'))
+  const text = profileWithPreferences([
+    preferenceLine(1, '用户希望回复先给结论，再按需展开细节'),
+    preferenceLine(2, '用户偏好短回答，长解释会被打断'),
+    preferenceLine(3, '用户通常只看结论，过程铺垫会被跳过'),
+  ])
+  fs.writeFileSync(paths.profileFile, text, 'utf8')
+  const ctx = upscaleCtx({
+    upscale: [{
+      keep_text: '沟通上要短、要结论、要可执行：不加解释、不要表格、只给结论。',
+      absorb: ['pref-1', 'pref-2', 'pref-3'],
+      why: '同一主题',
+    }],
+  })
+  const logs = []
+  const result = await upscaleStage(
+    ctx,
+    { upscaleEnabled: true, upscaleMode: 'dry-run', upscaleMinGroup: 3, upscaleMaxGroups: 5 },
+    paths,
+    '2026-12-08',
+    (message) => logs.push(message),
+    (message) => logs.push(message),
+  )
+  assert.strictEqual(result.mode, 'dry-run')
+  assert.strictEqual(result.groups, 1)
+  assert.strictEqual(result.rows, 3)
+  assert.strictEqual(result.rejected, 0)
+  assert.strictEqual(result.file, 'history/upscale-2026-12-08.md')
+  const file = path.join(root, 'history', 'upscale-2026-12-08.md')
+  assert.ok(fs.existsSync(file), 'the dry-run report exists')
+  const report = fs.readFileSync(file, 'utf8')
+  assert.ok(report.includes('## 稳定偏好（建议 1 组，涉及 3 条）'), report)
+  assert.ok(report.includes('沟通上要短、要结论、要可执行'), 'the generalized sentence is in the report')
+  assert.strictEqual(report.split('\n').filter((line) => line.startsWith('- [吸收] pref-')).length, 3)
+  assert.ok(report.includes('用户通常只看结论'), 'the absorbed originals stay verbatim in the report')
+  assert.ok(logs.includes('upscale(dry-run): 1 groups, 3 rows proposed → history/upscale-2026-12-08.md'))
+  assert.strictEqual(fs.readFileSync(paths.profileFile, 'utf8'), text, 'dry-run never writes a memory file')
+})
+
+ok('upscale: same principle across different objects keeps every concrete scene word', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-principle-'))
+  const paths = digestPathsFor(root, path.join(root, 'sessions'))
+  const naming = '用户要求命名保持一致，插件名与工作区名应统一'
+  const document = '用户要求架构材料中的组件口径保持一致，不能接受同一份材料中口径前后矛盾'
+  const theme = '用户希望界面控件配色统一跟随系统，而不是被强制指定为某一种主题'
+  const text = profileWithPreferences([
+    preferenceLine(11, theme, { date: '2026-11-11' }),
+    preferenceLine(23, naming, { date: '2026-11-12' }),
+    preferenceLine(33, document, { date: '2026-11-25' }),
+  ])
+  fs.writeFileSync(paths.profileFile, text, 'utf8')
+  const keep = '用户要求前后一致：命名与模块名要统一，架构文档里的组件口径也不能前后矛盾，界面配色也要统一跟随系统。'
+  const ctx = upscaleCtx({
+    upscale: [{ keep_text: keep, absorb: ['pref-11', 'pref-23', 'pref-33'], why: '同一原则、不同对象' }],
+  })
+  const result = await upscaleStage(
+    ctx,
+    { upscaleEnabled: true, upscaleMode: 'dry-run', upscaleMinGroup: 3, upscaleMaxGroups: 5 },
+    paths,
+    '2026-12-08',
+    () => {},
+    () => {},
+  )
+  assert.strictEqual(result.groups, 1, result.reasons.join('；'))
+  const report = fs.readFileSync(path.join(root, 'history', 'upscale-2026-12-08.md'), 'utf8')
+  assert.ok(report.includes(keep), 'the concretized generalization reaches the report')
+  assert.ok(report.includes('命名'), 'the naming scene survives in the keep sentence')
+  assert.ok(report.includes('文档') || report.includes('口径'), 'the document/wording scene survives in the keep sentence')
+  assert.strictEqual(report.split('\n').filter((line) => line.startsWith('- [吸收] pref-')).length, 3)
+  assert.ok(report.includes('插件名与工作区名应统一'), 'the naming original is kept verbatim')
+  assert.ok(report.includes('不能接受同一份材料中口径前后矛盾'), 'the document original is kept verbatim')
+  // 抽掉对象的空话会被代码裁决挡下（防止模型偷懒只写「用户要求保持一致」）。
+  const parsed = parseUpscaleGroups({ upscale: [{ keep_text: '用户要求保持一致。', absorb: ['pref-11', 'pref-23', 'pref-33'] }] })
+  const index = new Map([
+    ['pref-11', { id: 'pref-11', text: theme, sectionKey: 'preference' }],
+    ['pref-23', { id: 'pref-23', text: naming, sectionKey: 'preference' }],
+    ['pref-33', { id: 'pref-33', text: document, sectionKey: 'preference' }],
+  ])
+  const empty = planUpscale(parsed[0], index, { minGroup: 3, sectionKey: 'preference' })
+  assert.strictEqual(empty.ok, false)
+  assert.ok(empty.reason.includes('信息减少'), empty.reason)
+})
+
+ok('upscale: undersized, cross-section, pinned, red-line and opposite groups are all rejected', () => {
+  const index = new Map([
+    ['pref-1', { id: 'pref-1', text: '用户希望回复先给结论', sectionKey: 'preference' }],
+    ['pref-2', { id: 'pref-2', text: '用户偏好短回答', sectionKey: 'preference' }],
+    ['pref-3', { id: 'pref-3', text: '用户通常只看结论', sectionKey: 'preference' }],
+    ['pref-4', { id: 'pref-4', text: PREF_34, sectionKey: 'preference' }],
+    ['pref-5', { id: 'pref-5', text: '用户希望回复先给结论，别绕', sectionKey: 'preference', pinned: true }],
+    ['style-1', { id: 'style-1', text: '用户希望回复先给结论', sectionKey: 'style' }],
+  ])
+  const keep = '用户要求沟通简短：先给结论，少解释。'
+  const small = planUpscale({ keep_text: keep, absorb: ['pref-1', 'pref-2'] }, index, { minGroup: 3 })
+  assert.strictEqual(small.ok, false)
+  assert.ok(small.reason.includes('不足'), small.reason)
+  const cross = planUpscale({ keep_text: keep, absorb: ['pref-1', 'pref-2', 'style-1'] }, index, { minGroup: 3, sectionKey: 'preference' })
+  assert.strictEqual(cross.ok, false)
+  assert.ok(cross.reason.includes('跨分区'), cross.reason)
+  const pinned = planUpscale({ keep_text: keep, absorb: ['pref-1', 'pref-2', 'pref-5'] }, index, { minGroup: 3 })
+  assert.strictEqual(pinned.ok, false)
+  assert.ok(pinned.reason.includes('置顶'), pinned.reason)
+  const redline = planUpscale({ keep_text: keep, absorb: ['pref-1', 'pref-2', 'pref-4'] }, index, { minGroup: 3 })
+  assert.strictEqual(redline.ok, false)
+  assert.ok(/否定|极性/.test(redline.reason), redline.reason)
+  assert.ok(oppositeStanceConflict(PREF_34, PREF_51) !== null, 'pref-34 vs pref-51 is an opposite-stance pair')
+  const over = planUpscale({ keep_text: keep, absorb: ['pref-1', 'pref-2', 'pref-3', 'pref-5', 'pref-4', 'style-1'] }, index, { minGroup: 2 })
+  assert.strictEqual(over.ok, false)
+  assert.ok(over.reason.includes('上限'), over.reason)
+})
+
+ok('upscale: a model group with a pinned row is dropped and counted, the good group still lands', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-reject-'))
+  const paths = digestPathsFor(root, path.join(root, 'sessions'))
+  const text = profileWithPreferences([
+    preferenceLine(1, '用户希望回复先给结论'),
+    preferenceLine(2, '用户偏好短回答'),
+    preferenceLine(3, '用户通常只看结论'),
+    preferenceLine(4, PREF_34, { date: '2026-11-25' }),
+    preferenceLine(5, '用户希望回复先给结论，别绕', { pinned: true, date: '2026-11-12' }),
+  ])
+  fs.writeFileSync(paths.profileFile, text, 'utf8')
+  const keep = '用户要求沟通简短：回答要短、先给结论、不过度解释。'
+  const ctx = upscaleCtx({
+    upscale: [
+      { keep_text: keep, absorb: ['pref-1', 'pref-2', 'pref-5'], why: '同一主题' },
+      { keep_text: keep, absorb: ['pref-1', 'pref-2', 'pref-3'], why: '同一主题' },
+    ],
+  })
+  const result = await upscaleStage(
+    ctx,
+    { upscaleEnabled: true, upscaleMode: 'dry-run', upscaleMinGroup: 3, upscaleMaxGroups: 5 },
+    paths,
+    '2026-12-08',
+    () => {},
+    () => {},
+  )
+  assert.strictEqual(result.groups, 1)
+  assert.strictEqual(result.rejected, 1)
+  assert.ok(result.reasons.some((reason) => reason.includes('置顶')), result.reasons.join('；'))
+  const report = fs.readFileSync(path.join(root, 'history', 'upscale-2026-12-08.md'), 'utf8')
+  assert.strictEqual(report.split('\n').filter((line) => line.startsWith('### 组 ')).length, 1)
+})
+
+ok('upscale: mode off and disabled make no model call and write no file, and the knobs are validated', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-off-'))
+  const paths = digestPathsFor(root, path.join(root, 'sessions'))
+  fs.writeFileSync(paths.profileFile, profileWithPreferences([
+    preferenceLine(1, '用户希望回复先给结论'),
+    preferenceLine(2, '用户偏好短回答'),
+    preferenceLine(3, '用户通常只看结论'),
+  ]), 'utf8')
+  const ctx = upscaleCtx({ upscale: [] })
+  const logs = []
+  const result = await upscaleStage(ctx, { upscaleEnabled: true, upscaleMode: 'off' }, paths, '2026-12-08', (message) => logs.push(message))
+  assert.strictEqual(ctx.calls(), 0, 'off never calls the model')
+  assert.strictEqual(result.groups, 0)
+  assert.ok(logs.includes('upscale: skipped (off)'))
+  assert.ok(!fs.existsSync(path.join(root, 'history')), 'off writes nothing')
+  const disabledLogs = []
+  await upscaleStage(upscaleCtx({ upscale: [] }), { upscaleEnabled: false, upscaleMode: 'dry-run' }, paths, '2026-12-08', (message) => disabledLogs.push(message))
+  assert.ok(disabledLogs.includes('upscale: skipped (disabled)'))
+  // 配置：默认值 + 三个模式的校验；apply 目前只被配置接受，阶段会明说未实现。
+  assert.strictEqual(composeConfig({}, {}).upscaleMode, 'dry-run')
+  assert.strictEqual(composeConfig({}, {}).upscaleMinGroup, 3)
+  assert.strictEqual(composeConfig({}, { upscaleMode: 'apply' }).upscaleMode, 'apply')
+  assert.strictEqual(composeConfig({}, { upscaleMinGroup: 2 }).upscaleMinGroup, 2)
+  assert.throws(() => composeConfig({}, { upscaleMode: 'sometimes' }), /upscaleMode/)
+  assert.throws(() => composeConfig({}, { upscaleMinGroup: 11 }), /upscaleMinGroup/)
+  assert.throws(() => composeConfig({}, { upscaleMaxGroups: 0 }), /upscaleMaxGroups/)
+  assert.throws(() => composeConfig({}, { upscaleEnabled: 'yes' }), /upscaleEnabled/)
+  const applyLogs = []
+  const apply = await upscaleStage(ctx, { upscaleEnabled: true, upscaleMode: 'apply' }, paths, '2026-12-08', (message) => applyLogs.push(message))
+  assert.strictEqual(apply.groups, 0)
+  assert.ok(applyLogs.some((message) => message.includes('apply not implemented')))
+})
+
+ok('upscale: a failed model call only warns, the digest finishes, and profile.md is untouched', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-fail-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  writeIndexSession(sessionsRoot, { id: 'session-upscale1', at: Date.now() - 60000 })
+  const paths = digestPathsFor(root, sessionsRoot)
+  const profile = profileWithPreferences([
+    preferenceLine(1, '用户希望回复先给结论'),
+    preferenceLine(2, '用户偏好短回答'),
+    preferenceLine(3, '用户通常只看结论'),
+  ])
+  fs.writeFileSync(paths.profileFile, profile, 'utf8')
+  const logs = []
+  const warnings = []
+  const ctx = {
+    llm: {
+      stream: async function* (request) {
+        const system = request.messages[0].content[0].text
+        if (system.includes('上卷器')) throw new Error('upscale boom')
+        if (system.includes('会话抽取器')) {
+          yield { type: 'text', text: JSON.stringify({ topic: 'T', observations: [], self: [], lessons: [], unresolved: [] }) }
+          return
+        }
+        if (system.includes('日记作者')) {
+          yield { type: 'text', text: JSON.stringify({ summary: ['一天'], unresolved: [], observations: [], lessons: [] }) }
+          return
+        }
+        if (system.includes('工作画像归纳器')) {
+          yield { type: 'text', text: JSON.stringify({ fields: { role: { text: '', basis: [] } } }) }
+          return
+        }
+        yield { type: 'text', text: '{}' }
+      },
+    },
+  }
+  const config = { ...digestTestConfig, upscaleEnabled: true, upscaleMode: 'dry-run', upscaleMinGroup: 3 }
+  const report = await runDigest(ctx, config, paths, {}, (message) => logs.push(message), {
+    warn: (message) => {
+      logs.push(message)
+      warnings.push(message)
+    },
+  })
+  assert.strictEqual(report.skipped, false)
+  assert.ok(fs.existsSync(report.daily), 'the rest of the digest still finished')
+  assert.strictEqual(report.upscale.failed, 1)
+  assert.ok(warnings.some((message) => message.includes('upscale: skipped')), warnings.join('\n'))
+  assert.ok(!fs.existsSync(path.join(root, 'history', `upscale-${todayKey()}.md`)), 'a failed call writes no report')
+  assert.strictEqual(fs.readFileSync(paths.profileFile, 'utf8'), profile)
+})
+
+ok('upscale: a second dry-run the same day appends instead of truncating the first report', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-upscale-append-'))
+  const paths = digestPathsFor(root, path.join(root, 'sessions'))
+  fs.writeFileSync(paths.profileFile, profileWithPreferences([
+    preferenceLine(1, '用户希望回复先给结论'),
+    preferenceLine(2, '用户偏好短回答'),
+    preferenceLine(3, '用户通常只看结论'),
+  ]), 'utf8')
+  const keep = '用户要求沟通简短：回答要短、先给结论、不过度解释。'
+  const ctx = upscaleCtx({ upscale: [{ keep_text: keep, absorb: ['pref-1', 'pref-2', 'pref-3'], why: '同一主题' }] })
+  const config = { upscaleEnabled: true, upscaleMode: 'dry-run', upscaleMinGroup: 3, upscaleMaxGroups: 5 }
+  await upscaleStage(ctx, config, paths, '2026-12-08', () => {})
+  const file = path.join(root, 'history', 'upscale-2026-12-08.md')
+  const first = fs.readFileSync(file, 'utf8')
+  const second = await upscaleStage(ctx, config, paths, '2026-12-08', () => {})
+  assert.strictEqual(second.groups, 1)
+  const after = fs.readFileSync(file, 'utf8')
+  assert.ok(after.startsWith(first), 'the first report is kept byte-for-byte')
+  assert.ok(after.length > first.length)
+  assert.strictEqual(after.split('\n').filter((line) => line.startsWith('- [吸收] pref-')).length, 6, 'both runs are in the file')
 })
 
 await Promise.all(pending)
