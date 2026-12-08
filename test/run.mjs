@@ -61,7 +61,7 @@ import {
   setPinned,
 } from '../lib/profile.js'
 import { extractJson, extractJsonReport, LESSONS_MAX_OUTPUT_TOKENS, LESSONS_MAX_SUGGESTIONS, lessonsStage, parseCard, parseDaily, parseDailyObservations, parseLessonSuggestions, parsePersonaSuggestions, parseSuggestions, personaPrompt, PERSONA_SYSTEM, readRecentDailyObservations, renderDaily, runDigest, sessionKey, evidenceFromCites, detectConsequenceSignals, STAGE1_SYSTEM, upscaleStage } from '../lib/digest.js'
-import { addManualFact, addAutoFact, archiveFact, assertFactsAppendOnly, confirmFact, describeFacts, effectiveConfidence, effectiveSource, emptyFacts, FACT_STALE_DAYS, parseFacts, searchFacts, supersedeFact, tidyFacts } from '../lib/facts.js'
+import { addManualFact, addAutoFact, archiveFact, assertFactsAppendOnly, confirmFact, describeFacts, effectiveConfidence, effectiveSource, emptyFacts, FACT_STALE_DAYS, isValidFactScope, parseFacts, projectKeyOf, resolveFactScope, SCOPE_PROJECT, scopeKindOf, searchFacts, supersedeFact, tidyFacts } from '../lib/facts.js'
 import { appendChange, describeChanges, readChanges, summarizeChanges } from '../lib/changes.js'
 import { appendEvent, assertEventsAppendOnly, emptyEvents, eventStats, nextEventId, parseEvents, readEvents, renderEventLine } from '../lib/events.js'
 import { appendHit, readHits } from '../lib/hits.js'
@@ -70,7 +70,8 @@ import { applyShadowCandidates, parseCandidates, shadowFile } from '../lib/shado
 import { buildWeekly, maybeWeekly, weeklyFile, weeklyIsDue } from '../lib/weekly.js'
 import { formatReport } from '../lib/report.js'
 import { latestSnapshot, listSnapshots, previewReset, restoreSnapshot, snapshotMemory } from '../lib/reset.js'
-import { PERSONA_HEADING, buildSectionText, formatProfileInjectionLog, planBudget, renderLayers } from '../lib/inject.js'
+import { PERSONA_HEADING, buildSectionText, formatProfileInjectionLog, planBudget, PROJECT_HEADING, PROJECT_MAX_ROWS, renderLayers, renderProjectInjection } from '../lib/inject.js'
+import { decodeWorkspaceDir, normalizeProjectPath, projectForPath, readProjects, renderProjects, summarizeProjects, writeProjects } from '../lib/projects.js'
 import { decideSlot, nextSlotAfter } from '../lib/schedule.js'
 import { runSlash, SLASH_COMMANDS } from '../lib/slash.js'
 import { normalizeTimeText, parseTimeOfDay, resolveDshHome, todayKey } from '../lib/util.js'
@@ -6561,6 +6562,297 @@ ok('upscale: a second dry-run the same day appends instead of truncating the fir
   assert.ok(after.startsWith(first), 'the first report is kept byte-for-byte')
   assert.ok(after.length > first.length)
   assert.strictEqual(after.split('\n').filter((line) => line.startsWith('- [吸收] pref-')).length, 6, 'both runs are in the file')
+})
+
+// ── project scope: workspaces.json + 当前项目 injection ──────────────────────
+
+/** 注入测试用的一组路径；`noProjects` 模拟「还没有项目表」的旧行为。 */
+function projectPathsFor(root, options = {}) {
+  return {
+    root,
+    sessionsRoot: options.sessionsRoot,
+    dailyDir: path.join(root, 'daily'),
+    profileFile: path.join(root, 'profile.md'),
+    personaFile: path.join(root, 'persona.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    factsFile: path.join(root, 'facts.md'),
+    projectsFile: options.noProjects === true ? undefined : path.join(root, 'workspaces.json'),
+    logDir: path.join(root, 'logs'),
+  }
+}
+
+/** 用正式写入函数造一份事实文档（锚点/作用域都走同一套落盘格式）。 */
+function projectFactDoc(entries) {
+  let text = emptyFacts()
+  for (const entry of entries) {
+    const added = addManualFact(text, { text: entry.text, scope: entry.scope }, { date: entry.date })
+    assert.strictEqual(added.changed, true, added.error)
+    text = added.text
+  }
+  return text
+}
+
+/** 一个真实形状的项目表：alpha 是当前 cwd 所属项目。 */
+function alphaProjectTable() {
+  return {
+    version: 1,
+    projects: [{ key: 'alpha', title: '甲项目', paths: ['D:\\work\\alpha'] }],
+  }
+}
+
+ok('projects: projectForPath matches on segment boundaries, longest prefix, case and slashes', () => {
+  const table = {
+    version: 1,
+    projects: [
+      { key: 'outer', title: '外层', paths: ['D:\\work'] },
+      { key: 'inner', title: '内层', paths: ['D:\\work\\proj'] },
+      { key: 'persona-memory', title: '记忆插件', paths: ['D:\\dsh-persona-memory', 'D:\\dsh-persona-memory\\.worktrees\\ui'] },
+    ],
+  }
+  assert.strictEqual(projectForPath(table, 'D:\\work\\proj\\src').key, 'inner', 'the longest prefix wins')
+  assert.strictEqual(projectForPath(table, 'D:\\work\\other').key, 'outer', 'a parent prefix still matches')
+  assert.strictEqual(projectForPath(table, 'd:/WORK/PROJ/src/index.js').key, 'inner', 'case and slash direction are normalized')
+  assert.strictEqual(projectForPath(table, 'D:\\dsh-persona-memory\\.worktrees\\ui\\src').key, 'persona-memory')
+  assert.strictEqual(projectForPath(table, 'D:\\workspace'), undefined, 'a bare string prefix must not match D:\\work')
+  assert.strictEqual(projectForPath(table, ''), undefined, 'no cwd means no project')
+  assert.strictEqual(projectForPath({ version: 1, projects: [] }, 'D:\\work\\proj'), undefined)
+  assert.strictEqual(normalizeProjectPath('D:/Work/proj/'), 'd:\\work\\proj')
+})
+
+ok('projects: the first read generates workspaces.json from session directory names, and only once', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-projects-gen-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  fs.mkdirSync(path.join(sessionsRoot, '--D-x-alpha--'), { recursive: true })
+  fs.mkdirSync(path.join(sessionsRoot, '--D-x-beta--'), { recursive: true })
+  fs.mkdirSync(path.join(sessionsRoot, '--nope--'), { recursive: true })
+  const paths = { root, sessionsRoot, projectsFile: path.join(root, 'workspaces.json') }
+  assert.strictEqual(decodeWorkspaceDir('--nope--'), '', 'a name without a drive letter cannot be a workspace path')
+  assert.strictEqual(decodeWorkspaceDir('not-a-session-dir'), '')
+  const logs = []
+  const first = readProjects(paths, { log: (line) => logs.push(line) })
+  assert.strictEqual(first.generated, true)
+  assert.strictEqual(first.error, '')
+  assert.deepStrictEqual(first.table.projects.map((project) => project.key), ['alpha', 'beta'])
+  assert.deepStrictEqual(first.table.projects[0].paths, ['D:\\x\\alpha'])
+  assert.strictEqual(logs.length, 1)
+  assert.ok(logs[0].includes('generated'), logs[0])
+  assert.ok(renderProjects(first.table).includes('D:\\x\\alpha'))
+  assert.deepStrictEqual(summarizeProjects(first.table), { projects: 2, paths: 2, keys: ['alpha', 'beta'] })
+
+  const file = paths.projectsFile
+  const before = fs.readFileSync(file, 'utf8')
+  const mtime = fs.statSync(file).mtimeMs
+  const second = readProjects(paths, { log: (line) => logs.push(line) })
+  assert.strictEqual(second.generated, false)
+  assert.strictEqual(fs.statSync(file).mtimeMs, mtime, 'the second read never rewrites the file')
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before)
+  assert.strictEqual(logs.length, 1, 'nothing is logged when nothing was generated')
+})
+
+ok('facts: 项目:<key> is a scope of its own — current project hits, other projects do not', () => {
+  let text = emptyFacts()
+  text = addManualFact(text, { text: '本项目决定：先跑测试再合并。', scope: '项目:persona-memory' }, { date: '2026-12-01' }).text
+  text = addManualFact(text, { text: '另一个项目的决定：先发客户端。', scope: '项目:ui' }, { date: '2026-12-01' }).text
+  text = addManualFact(text, { text: '全局决定：输出用中文。', scope: '全局' }, { date: '2026-12-01' }).text
+  assert.strictEqual(SCOPE_PROJECT, '项目')
+  assert.strictEqual(scopeKindOf('项目:persona-memory'), 'project')
+  assert.strictEqual(projectKeyOf('项目:persona-memory'), 'persona-memory')
+  assert.strictEqual(isValidFactScope('项目:persona-memory'), true)
+  assert.strictEqual(isValidFactScope('项目'), false, 'the bare form has no deterministic meaning and must not be stored')
+  assert.strictEqual(isValidFactScope('本机'), true)
+
+  const hit = searchFacts(text, { query: '决定', projectKey: 'persona-memory', cwd: 'D:\\elsewhere', today: '2026-12-08' })
+  assert.strictEqual(hit.hits, 2, 'the current project fact and the global fact match')
+  assert.ok(hit.text.includes('[项目 persona-memory]'), hit.text)
+  assert.ok(!hit.text.includes('另一个项目的决定'), 'another project never leaks in')
+  const other = searchFacts(text, { query: '决定', projectKey: 'ui', cwd: 'D:\\elsewhere', today: '2026-12-08' })
+  assert.strictEqual(other.hits, 2)
+  assert.ok(other.text.includes('[项目 ui]'))
+  assert.ok(!other.text.includes('本项目决定'))
+  const blind = searchFacts(text, { query: '决定', cwd: 'D:\\elsewhere', today: '2026-12-08' })
+  assert.strictEqual(blind.hits, 1, 'without a known project only the global fact is visible')
+
+  const described = describeFacts(text).sections[0].entries.find((entry) => entry.scope === '项目:persona-memory')
+  assert.strictEqual(described.scopeKind, 'project')
+  assert.strictEqual(described.projectKey, 'persona-memory')
+  assert.strictEqual(describeFacts(text).stats.counts.project, 2)
+})
+
+ok('facts_add: scope 项目 resolves to the current project key, and refuses when it cannot', () => {
+  const resolved = resolveFactScope('项目', { key: 'persona-memory' })
+  assert.deepStrictEqual(resolved, { scope: '项目:persona-memory', error: '' })
+  const added = addAutoFact(emptyFacts(), {
+    text: '本项目用 worktree 隔离改动。',
+    scope: resolved.scope,
+    note: '用户在会话里确认',
+  }, { date: '2026-12-08', session: 's', limits: { perTurn: 1, perDay: 5 } })
+  assert.strictEqual(added.changed, true, added.error)
+  assert.strictEqual(parseFacts(added.text).get('fact')[0].scope, '项目:persona-memory')
+
+  const missing = resolveFactScope('项目', undefined)
+  assert.ok(missing.error.includes('无法判断当前项目'), missing.error)
+  assert.ok(missing.error.includes('项目:<key>'))
+  assert.strictEqual(resolveFactScope('项目:ui', undefined).scope, '项目:ui')
+  assert.ok(resolveFactScope('项目:', undefined).error.includes('项目:<key>'))
+  assert.deepStrictEqual(resolveFactScope('本机', undefined), { scope: '本机', error: '' })
+  assert.deepStrictEqual(resolveFactScope('D:\\work\\x', undefined), { scope: 'D:\\work\\x', error: '' })
+})
+
+ok('inject: current-project facts appear under 当前项目, newest first, at most three', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-project-inject-'))
+  const paths = projectPathsFor(root)
+  writeProjects(paths.projectsFile, alphaProjectTable())
+  fs.writeFileSync(paths.factsFile, projectFactDoc([
+    { text: '第一条项目事实', scope: '项目:alpha', date: '2026-11-01' },
+    { text: '第二条项目事实', scope: '项目:alpha', date: '2026-11-02' },
+    { text: '第三条项目事实', scope: '项目:alpha', date: '2026-11-03' },
+    { text: '第四条项目事实', scope: '项目:alpha', date: '2026-11-04' },
+    { text: '别的项目的事实', scope: '项目:beta', date: '2026-12-01' },
+  ]), 'utf8')
+  const config = composeConfig({}, {})
+  const layers = renderLayers(paths, config, { cwd: 'D:\\work\\alpha', date: '2026-12-08' })
+  assert.strictEqual(layers.layers.project.key, 'alpha')
+  assert.strictEqual(layers.layers.project.count, 3)
+  assert.strictEqual(layers.layers.project.total, 4)
+  assert.strictEqual(PROJECT_MAX_ROWS, 3)
+  assert.ok(layers.layers.project.chars <= config.projectBudgetChars)
+  const text = layers.layers.project.text
+  assert.ok(text.startsWith(PROJECT_HEADING))
+  assert.ok(text.includes('第四条项目事实') && text.includes('第三条项目事实') && text.includes('第二条项目事实'))
+  assert.ok(!text.includes('第一条项目事实'), 'the oldest row is outside the three-row window')
+  assert.ok(!text.includes('别的项目'), 'another project is never injected')
+  assert.ok(text.indexOf('第四条') < text.indexOf('第三条'), 'newest [确认] first')
+  const section = buildSectionText(paths, config, { cwd: 'D:\\work\\alpha', date: '2026-12-08' })
+  assert.ok(section.includes(PROJECT_HEADING))
+
+  fs.writeFileSync(paths.factsFile, emptyFacts(), 'utf8')
+  assert.ok(
+    !buildSectionText(paths, config, { cwd: 'D:\\work\\alpha', date: '2026-12-08' }).includes(PROJECT_HEADING),
+    'no project facts means no heading — not an empty title',
+  )
+})
+
+ok('inject: projectBudgetChars caps the block and the total stays inside the prompt budget', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-project-budget-'))
+  const paths = projectPathsFor(root)
+  writeProjects(paths.projectsFile, alphaProjectTable())
+  fs.writeFileSync(paths.factsFile, projectFactDoc([
+    { text: '项目事实一号句子', scope: '项目:alpha', date: '2026-12-01' },
+    { text: '项目事实二号句子', scope: '项目:alpha', date: '2026-12-02' },
+  ]), 'utf8')
+  const config = composeConfig({}, { promptBudgetChars: 1200, projectBudgetChars: 40 })
+  const layers = renderLayers(paths, config, { cwd: 'D:\\work\\alpha', date: '2026-12-08' })
+  assert.strictEqual(layers.layers.project.count, 1, 'only one row fits in 40 characters')
+  assert.ok(layers.layers.project.chars <= 40)
+  const allocated = layers.allocations.lessons + layers.allocations.profile + layers.allocations.persona + layers.allocations.project
+  assert.ok(allocated <= 1200, `allocations must fit the prompt budget, got ${allocated}`)
+  const section = buildSectionText(paths, config, { cwd: 'D:\\work\\alpha', date: '2026-12-08' })
+  assert.ok(section.length <= 1200 + 80, `section length ${section.length}`)
+})
+
+ok('inject: projectContextEnabled=false removes the block and leaves the other layers untouched', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-project-switch-'))
+  const paths = projectPathsFor(root)
+  writeProjects(paths.projectsFile, alphaProjectTable())
+  fs.writeFileSync(paths.profileFile, profileWithPreferences([
+    preferenceLine(1, '偏好先给结论', { date: todayKey() }),
+  ]), 'utf8')
+  fs.writeFileSync(paths.factsFile, projectFactDoc([
+    { text: '项目事实一号句子', scope: '项目:alpha', date: '2026-12-01' },
+  ]), 'utf8')
+  const date = todayKey()
+  const on = renderLayers(paths, composeConfig({}, {}), { cwd: 'D:\\work\\alpha', date })
+  assert.ok(on.layers.project.text.includes(PROJECT_HEADING))
+  const off = renderLayers(paths, composeConfig({}, { projectContextEnabled: false }), { cwd: 'D:\\work\\alpha', date })
+  assert.strictEqual(off.layers.project.text, '')
+  // 关掉开关应该逐字等于「还没有项目表」的旧行为。
+  const before = renderLayers(projectPathsFor(root, { noProjects: true }), composeConfig({}, {}), { cwd: 'D:\\work\\alpha', date })
+  assert.strictEqual(off.layers.profile.text, before.layers.profile.text)
+  assert.strictEqual(off.layers.lessons.text, before.layers.lessons.text)
+  assert.strictEqual(off.layers.persona.text, before.layers.persona.text)
+  const section = buildSectionText(paths, composeConfig({}, { projectContextEnabled: false }), { cwd: 'D:\\work\\alpha', date })
+  assert.ok(!section.includes(PROJECT_HEADING))
+})
+
+ok('inject: without a cwd the project block is skipped and the log says why', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-project-nocwd-'))
+  const paths = projectPathsFor(root)
+  writeProjects(paths.projectsFile, alphaProjectTable())
+  fs.writeFileSync(paths.factsFile, projectFactDoc([
+    { text: '项目事实一号句子', scope: '项目:alpha', date: '2026-12-01' },
+  ]), 'utf8')
+  const config = composeConfig({}, {})
+  const logs = []
+  const section = buildSectionText(paths, config, { log: (line) => logs.push(line) })
+  assert.ok(!section.includes(PROJECT_HEADING))
+  assert.ok(logs.some((line) => line.includes('project: skipped (no cwd)')), logs.join('\n'))
+  const layers = renderLayers(paths, config, {})
+  assert.strictEqual(layers.layers.project.text, '')
+  assert.ok(layers.layers.project.logLine.includes('skipped (no cwd)'))
+})
+
+ok('http: GET /persona-memory/projects returns the generated table, and only once', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-projects-route-'))
+  const sessionsRoot = path.join(root, 'sessions')
+  fs.mkdirSync(path.join(sessionsRoot, '--D-x-alpha--'), { recursive: true })
+  const paths = {
+    root,
+    sessionsRoot,
+    projectsFile: path.join(root, 'workspaces.json'),
+    profileFile: path.join(root, 'profile.md'),
+    personaFile: path.join(root, 'persona.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    factsFile: path.join(root, 'facts.md'),
+    identityFile: path.join(root, 'identity.json'),
+    stateFile: path.join(root, 'state.json'),
+    dailyDir: path.join(root, 'daily'),
+    logDir: path.join(root, 'logs'),
+  }
+  const routes = new Map()
+  const logs = []
+  registerRoutes({ register: ({ path: routePath, handler }) => routes.set(routePath, handler) }, {
+    paths,
+    state: {},
+    getConfig: () => composeConfig({}, {}),
+    applyConfig: () => composeConfig({}, {}),
+    runOnce: async () => '',
+    logger: { info: (message) => logs.push(message), error: (message) => logs.push(message) },
+    version: '0.2.0',
+  })
+  const call = (method = 'GET', remote = '127.0.0.1') => new Promise((resolve) => {
+    const request = Readable.from([])
+    request.method = method
+    request.url = '/persona-memory/projects'
+    request.socket = { remoteAddress: remote }
+    const chunks = []
+    const response = {
+      headersSent: false,
+      statusCode: 0,
+      writeHead(status, headers) {
+        this.statusCode = status
+        this.headers = headers
+        this.headersSent = true
+        return this
+      },
+      end(payload) {
+        if (payload !== undefined) chunks.push(payload)
+        resolve({ status: this.statusCode || 200, body: chunks.join('') })
+      },
+    }
+    routes.get('/persona-memory/projects')(request, response)
+  })
+  const first = await call()
+  assert.strictEqual(first.status, 200)
+  const body = JSON.parse(first.body)
+  assert.strictEqual(body.ok, true)
+  assert.strictEqual(body.generated, true)
+  assert.strictEqual(body.summary.projects, 1)
+  assert.ok(body.projects.some((project) => project.paths.includes('D:\\x\\alpha')))
+  assert.ok(body.text.includes('D:\\x\\alpha'))
+  const second = await call()
+  assert.strictEqual(JSON.parse(second.body).generated, false, 'a second request never regenerates the file')
+  assert.strictEqual((await call('POST')).status, 405)
+  assert.strictEqual((await call('GET', '10.1.2.3')).status, 403)
 })
 
 await Promise.all(pending)
