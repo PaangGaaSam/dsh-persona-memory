@@ -6,8 +6,9 @@ import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
 import { collectSessions, decodeSessionLog, parseSessionLog, readSessionFile, scanIncremental } from '../lib/collector.js'
 import { composeConfig, EDITABLE_KEYS, loadOverrides, publicConfig, saveOverrides } from '../lib/config.js'
+import { applyMerges, assertNoRewrite, CONSOLIDATE_LIMITS, parseMergeGroups, planMerge, renderMergeContinuation } from '../lib/consolidate.js'
 import { backupDocument, listHistory, restoreHistory } from '../lib/history.js'
-import { describeDocument, documentsPayload, personaInjection, readJsonBody, registerRoutes } from '../lib/http.js'
+import { describeDocument, describeProfileArchive, documentsPayload, personaInjection, readJsonBody, registerRoutes } from '../lib/http.js'
 import { ensureIdentity, identityInputs, parseIdentity, readIdentity } from '../lib/identity.js'
 import {
   addManualLesson,
@@ -534,6 +535,72 @@ ok('http: documents project entries and the panel payload carries the daily note
   assert.strictEqual(payload.lessons.emptyDays, 0)
 })
 
+ok('http: the profile archive is read-only and stays out of sections, stats and injection', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-archive-'))
+  const paths = {
+    root: dir,
+    dailyDir: path.join(dir, 'daily'),
+    logDir: path.join(dir, 'logs'),
+    profileFile: path.join(dir, 'profile.md'),
+    personaFile: path.join(dir, 'persona.md'),
+    lessonsFile: path.join(dir, 'lessons.md'),
+    factsFile: path.join(dir, 'facts.md'),
+    identityFile: path.join(dir, 'identity.json'),
+    stateFile: path.join(dir, 'state.json'),
+    lockFile: path.join(dir, '.lock'),
+  }
+  fs.mkdirSync(paths.dailyDir, { recursive: true })
+  let text = emptyProfile(PROFILE_SECTIONS, '用户画像')
+  text = applySuggestions(text, PROFILE_SECTIONS, [
+    { kind: 'preference', text: '偏好自动化、少人工干预', confidence: 0.8, evidence: '2026-11-01/s' },
+  ], { date: '2026-11-01' }).text
+  text = applySuggestions(text, PROFILE_SECTIONS, [
+    { kind: 'preference', text: '希望模型自己执行、人只审核', confidence: 0.7, evidence: '2026-11-02/s' },
+  ], { date: '2026-11-02' }).text
+  const merged = applyMerges({ kind: 'profile', text }, [
+    { keep: 'pref-1', absorb: ['pref-2'], why: '同一件事' },
+  ], '2026-12-08', 'preference')
+  fs.writeFileSync(paths.profileFile, merged.text, 'utf8')
+
+  const payload = documentsPayload(paths, composeConfig({}, {}), {})
+  const profile = payload.documents.profile
+  // 作废区是一个独立的只读投影。
+  assert.deepStrictEqual(profile.archive.map((row) => row.id), ['pref-2'])
+  assert.strictEqual(profile.archive[0].text, '希望模型自己执行、人只审核', 'the original sentence is kept')
+  assert.strictEqual(profile.archive[0].mergedInto, 'pref-1')
+  assert.strictEqual(profile.archive[0].date, '2026-12-08')
+  assert.ok(profile.archive[0].reason.includes('合并进 pref-1'), profile.archive[0].reason)
+  // 不进 sections、不进「共 M 条」统计。
+  assert.deepStrictEqual(profile.sections.map((section) => section.key), PROFILE_SECTIONS.map((section) => section.key))
+  assert.ok(!profile.sections.some((section) => section.key === 'archive'))
+  const activeTexts = profile.sections.flatMap((section) => section.entries.map((entry) => entry.text))
+  assert.ok(activeTexts.includes('偏好自动化、少人工干预'))
+  assert.ok(!activeTexts.includes('希望模型自己执行、人只审核'), 'an archived row never shows up as a live entry')
+  assert.strictEqual(profile.stats.counts['稳定偏好'], 1)
+  assert.strictEqual(profile.injected.total, 1, 'the injected total counts active rows only')
+  // 不进注入：用同一份文本走真实的注入渲染，作废行一个字都不能出现。
+  const injection = renderForInjection(merged.text, PROFILE_SECTIONS, '## 已知偏好', 5000)
+  assert.ok(injection.includes('偏好自动化、少人工干预'))
+  assert.ok(!injection.includes('希望模型自己执行、人只审核'), 'the archive is invisible to the prompt')
+})
+
+ok('http: archive rows expose the keep id and date, and a manual retirement keeps its reason', () => {
+  assert.deepStrictEqual(describeProfileArchive(emptyProfile(PROFILE_SECTIONS, '用户画像')), [])
+  const text = [
+    '---', 'version: 9', 'updatedAt: 2026-12-08T00:00:00.000Z', 'title: 用户画像', '---', '',
+    '## 稳定偏好', '',
+    '## 已作废', '',
+    '- [pref-9] [置信度 0.60] [最后验证 2026-11-01] [作废 2026-12-01] [原因 人工作废，留着看] 手工作废的一条（证据：2026-11-01/s）',
+    '- [pref-8] [置信度 0.70] [最后验证 2026-11-02] [作废 2026-12-08] [原因 语义重复，合并进 pref-1] 被并掉的一条（证据：2026-11-02/s）',
+    '',
+  ].join('\n')
+  const rows = describeProfileArchive(text)
+  assert.deepStrictEqual(rows.map((row) => [row.id, row.mergedInto, row.date, row.reason]), [
+    ['pref-9', '', '2026-12-01', '人工作废，留着看'],
+    ['pref-8', 'pref-1', '2026-12-08', '语义重复，合并进 pref-1'],
+  ])
+})
+
 ok('persona injection count matches what actually reaches the prompt', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-inject-'))
   const paths = { root: dir, personaFile: path.join(dir, 'persona.md') }
@@ -743,6 +810,37 @@ ok('client bundle registers a settings section and renders the loaded panel', as
       { section: 'exp', text: '涉及权限的改动先用最小账号验证', scope: '全局', triggers: ['权限', '凭据'], method: true, anchor: { date: '2026-11-10', session: 'session-method', note: '第三次踩权限' } },
     ], { date: '2026-11-10' }).text
   })()
+  // 画像文本先经真实归并写一遍：面板必须同时看到生效区和「已作废」区，而
+  // 生效区只有 13 条（被吸收的一条不能混进「共 M 条」）。
+  const profileText = (() => {
+    let text = emptyProfile(PROFILE_SECTIONS, '用户画像')
+    text = appendLockedEntry(text, PROFILE_SECTIONS, '不要用「您」', { date: '2026-11-09' }).text
+    text = appendLockedEntry(text, PROFILE_SECTIONS, '结论写在第一行', { date: '2026-11-09' }).text
+    text = appendLockedEntry(text, PROFILE_SECTIONS, '不要加寒暄', { date: '2026-11-09' }).text
+    text = appendLockedEntry(text, PROFILE_SECTIONS, '引用要给出处', { date: '2026-11-09' }).text
+    text = applySuggestions(text, PROFILE_SECTIONS, [
+      { kind: 'preference', text: '偏好一', confidence: 0.9, evidence: '2026-11-10/p1' },
+      { kind: 'preference', text: '偏好二', confidence: 0.8, evidence: '2026-11-10/p2' },
+      { kind: 'preference', text: '偏好三', confidence: 0.7, evidence: '2026-11-10/p3' },
+      { kind: 'style', text: '喜欢先给结论', confidence: 0.8, evidence: '2026-11-10/s' },
+      { kind: 'style', text: '夹在中间的一条', confidence: 0.7, evidence: '2026-11-10/s2' },
+      { kind: 'style', text: '第三条刚好还在前三', confidence: 0.6, evidence: '2026-11-10/s3' },
+      { kind: 'style', text: '第四条应当被折叠', confidence: 0.5, evidence: '2026-11-10/s4' },
+      { kind: 'style', text: '第五条也应当被折叠', confidence: 0.4, evidence: '2026-11-10/s5' },
+    ], { date: '2026-11-10' }).text
+    // 一条永远冷的条目：2020-01-01 距任何「今天」都超过 45 天，用它固定
+    // 「冷却」徽标和详情里的天数，不依赖测试跑在哪一天。
+    text = applySuggestions(text, PROFILE_SECTIONS, [
+      { kind: 'style', text: '很久没被确认的一条', confidence: 0.3, evidence: '2020-01-01/s-cold' },
+    ], { date: '2020-01-01' }).text
+    // 第 14 条会在 2026-12-08 被并进 pref-1：生效区仍 13 条，作废区 1 条。
+    text = applySuggestions(text, PROFILE_SECTIONS, [
+      { kind: 'preference', text: '偏好自动化、少人工干预', confidence: 0.5, evidence: '2026-11-11/old' },
+    ], { date: '2026-11-11' }).text
+    return applyMerges({ kind: 'profile', text }, [
+      { keep: 'pref-1', absorb: ['pref-4'], why: '同一件事' },
+    ], '2026-12-08', 'preference').text
+  })()
   const payload = {
     ok: true,
     status: {
@@ -762,29 +860,10 @@ ok('client bundle registers a settings section and renders the loaded panel', as
     },
     documents: {
       profile: {
-        text: '',
-        sections: describeDocument((() => {
-          let text = emptyProfile(PROFILE_SECTIONS, '用户画像')
-          text = appendLockedEntry(text, PROFILE_SECTIONS, '不要用「您」', { date: '2026-11-09' }).text
-          text = appendLockedEntry(text, PROFILE_SECTIONS, '结论写在第一行', { date: '2026-11-09' }).text
-          text = appendLockedEntry(text, PROFILE_SECTIONS, '不要加寒暄', { date: '2026-11-09' }).text
-          text = appendLockedEntry(text, PROFILE_SECTIONS, '引用要给出处', { date: '2026-11-09' }).text
-          text = applySuggestions(text, PROFILE_SECTIONS, [
-            { kind: 'preference', text: '偏好一', confidence: 0.9, evidence: '2026-11-10/p1' },
-            { kind: 'preference', text: '偏好二', confidence: 0.8, evidence: '2026-11-10/p2' },
-            { kind: 'preference', text: '偏好三', confidence: 0.7, evidence: '2026-11-10/p3' },
-            { kind: 'style', text: '喜欢先给结论', confidence: 0.8, evidence: '2026-11-10/s' },
-            { kind: 'style', text: '夹在中间的一条', confidence: 0.7, evidence: '2026-11-10/s2' },
-            { kind: 'style', text: '第三条刚好还在前三', confidence: 0.6, evidence: '2026-11-10/s3' },
-            { kind: 'style', text: '第四条应当被折叠', confidence: 0.5, evidence: '2026-11-10/s4' },
-            { kind: 'style', text: '第五条也应当被折叠', confidence: 0.4, evidence: '2026-11-10/s5' },
-          ], { date: '2026-11-10' }).text
-          // 一条永远冷的条目：2020-01-01 距任何「今天」都超过 45 天，用它固定
-          // 「冷却」徽标和详情里的天数，不依赖测试跑在哪一天。
-          return applySuggestions(text, PROFILE_SECTIONS, [
-            { kind: 'style', text: '很久没被确认的一条', confidence: 0.3, evidence: '2020-01-01/s-cold' },
-          ], { date: '2020-01-01' }).text
-        })(), 'profile'),
+        text: profileText,
+        sections: describeDocument(profileText, 'profile'),
+        // 作废区是独立投影：不进 sections、不进统计、不进注入，但面板要看得见。
+        archive: describeProfileArchive(profileText),
         stats: { counts: {}, pinned: 0 },
         // 热冷统计行读的是服务端 renderLayers 的真实结果，不是面板自己数的：
         // 「注入 2 条 / 共 13 条」这两个数字必须来自那一次渲染。
@@ -1018,6 +1097,33 @@ ok('client bundle registers a settings section and renders the loaded panel', as
   assert.ok(rendered.some((text) => text.includes('用户画像 · 13 条')), 'a folded block shows how much it holds')
   assert.ok(rendered.some((text) => text.includes('教训 · 5 条')), 'the lessons count covers live rows only')
   assert.ok(rendered.some((text) => text.includes('事实 · 2 条')), 'the facts count covers live rows only')
+
+  // ── 语义归并的作废区：默认收起、只读、差额可解释 ──────────────────────────
+  // 先展开画像卡片；分区仍各自收起，卡片底部才会露出作废折叠条。
+  foldBar('card:profile').props.onClick()
+  rerender()
+  assert.strictEqual(foldBar('profile:archive').props['aria-expanded'], 'false', 'the retired fold starts closed')
+  assert.ok(rendered.some((text) => text.includes('已作废 · 1 条（语义归并）')), 'the retired fold says how many rows it holds')
+  assert.ok(!rendered.some((text) => text.includes('偏好自动化、少人工干预')), 'retired rows stay hidden until asked for')
+  assert.ok(
+    rendered.some((text) => text.includes('（冷却 11） · 已作废 1')),
+    'the first line explains where the missing row went',
+  )
+  foldBar('profile:archive').props.onClick()
+  rerender()
+  assert.ok(rendered.some((text) => text.includes('合并进 pref-1（2026-12-08）')), 'the retired row names the survivor and the date')
+  assert.ok(rendered.some((text) => text.includes('偏好自动化、少人工干预')), 'expanding shows the retired original text')
+  assert.ok(rendered.some((text) => text.includes('这些条目被语义归并吸收')), 'the fold says it is read-only history')
+  const archiveCopy = elements.find((element) => element.type === 'button' && element.props['data-archive-copy'] === 'pref-4')
+  assert.ok(archiveCopy !== undefined && archiveCopy.props.children === '复制 id', 'the retired row keeps only a copy-id action')
+  assert.ok(
+    !elements.some((element) => element.type === 'button' && element.props.className === 'pm-dots' && element.props['data-id'] === 'pref-4'),
+    'no ⋯ menu on a retired row',
+  )
+  assert.ok(
+    !elements.some((element) => element.type === 'button' && element.props.className === 'pm-link' && element.props['data-id'] === 'pref-4'),
+    'no pin/detail surface keyed by the retired id',
+  )
 
   // 展开全部：循环点还没展开的折叠条，因为展开一层会露出下一层的分区。
   const openAll = () => {
@@ -5842,6 +5948,11 @@ ok('profile heat: the panel shows the injected/total line and marks cold rows', 
     client.profileStatLine(t, { enabled: true, count: 13, total: 156, cold: 143 }, 156),
     '注入 13 条 / 共 156 条（冷却 143）',
   )
+  // 归并之后的差额：共 M 条之外还有 A 条历史，必须写在第一行里。
+  assert.strictEqual(
+    client.profileStatLine(t, { enabled: true, count: 13, total: 156, cold: 143 }, 156, 3),
+    '注入 13 条 / 共 156 条（冷却 143） · 已作废 3',
+  )
   assert.strictEqual(client.profileStatLine(t, { enabled: true, count: 0, total: 0 }, 0), '注入 0 条 / 共 0 条（冷却 0）')
   assert.strictEqual(client.profileStatLine(t, { enabled: false }, 5), '注入已关闭（预算为 0）。')
   assert.strictEqual(client.profileStatLine(t, undefined, 5), '', 'no server data, no invented number')
@@ -5862,6 +5973,225 @@ ok('profile heat: the panel shows the injected/total line and marks cold rows', 
   assert.ok(code.includes('profileHotDays: Number(draft.profileHotDays)'), 'the settings patch carries the hot window')
   assert.ok(code.includes('profileMinPerSection: Number(draft.profileMinPerSection)'), 'the settings patch carries the quota')
   delete globalThis.window
+})
+
+// ── consolidate: 语义归并（画像 + 时效经验，铁律/自述除外） ───────────────────
+
+/** 往画像里按日期加一条偏好，返回新文本；id 由 applySuggestions 递增。 */
+function addPreference(text, body, date, id) {
+  return applySuggestions(text, PROFILE_SECTIONS, [
+    { kind: 'preference', text: body, confidence: 0.8, evidence: `${date}/${id}` },
+  ], { date }).text
+}
+
+ok('consolidate: same-section synonyms keep the earliest sentence and retire the other', () => {
+  let text = emptyProfile(PROFILE_SECTIONS, '用户画像')
+  const original = '用户偏好自动化程度高、全自主写入的系统，希望减少人工逐步操作，事前不设批准队列'
+  const duplicate = '用户偏好把主动权交给助手、能少参与就少参与，倾向让模型自动执行、人只审核'
+  text = addPreference(text, original, '2026-11-01', 'session-a')
+  text = addPreference(text, duplicate, '2026-11-02', 'session-b')
+  // 模型给的是「保留新的、并掉旧的」；代码必须反过来：保留最早确认的那条。
+  const result = applyMerges({ kind: 'profile', text }, [
+    { keep: 'pref-2', absorb: ['pref-1'], why: '同一件事' },
+  ], '2026-12-08', 'preference')
+  assert.strictEqual(result.changed, true)
+  assert.strictEqual(result.groups, 1)
+  assert.strictEqual(result.absorbed, 1)
+  assert.strictEqual(result.rejected, 0)
+  const state = parseProfile(result.text, PROFILE_SECTIONS)
+  const kept = state.get('preference')
+  assert.strictEqual(kept.length, 1)
+  assert.strictEqual(kept[0].id, 'pref-1', 'the earliest confirmation is the survivor')
+  assert.strictEqual(kept[0].text, original, 'the kept sentence is byte-identical')
+  assert.strictEqual(kept[0].evidence, '2026-11-01/session-a', 'evidence is untouched')
+  assert.ok(result.text.includes('  [合并自] pref-2（2026-12-08 语义重复）'), result.text)
+  const archived = state.get('archive')
+  assert.strictEqual(archived.length, 1)
+  assert.strictEqual(archived[0].id, 'pref-2')
+  assert.strictEqual(archived[0].text, duplicate, 'the absorbed sentence survives verbatim in 已作废')
+  assert.strictEqual(archived[0].evidence, '2026-11-02/session-b')
+  assert.ok(archived[0].invalidReason.includes('pref-1'), 'the reason names the keep id')
+  assert.doesNotThrow(() => assertNoRewrite(text, result.text))
+  // 形状校验：absorb 含 keep、或 absorb 为空都直接拒绝。
+  assert.strictEqual(planMerge({ keep: 'pref-1', absorb: ['pref-1'] }).ok, false)
+  assert.strictEqual(planMerge({ keep: 'pref-1', absorb: [] }).ok, false)
+  assert.strictEqual(renderMergeContinuation(['pref-2'], '2026-12-08'), '  [合并自] pref-2（2026-12-08 语义重复）')
+  // 下一次日更的画像写盘（applySuggestions 会整篇重渲染）不能吞掉作废区和续行。
+  const later = applySuggestions(result.text, PROFILE_SECTIONS, [
+    { kind: 'thinking', text: '倾向用具体例子理解抽象概念', confidence: 0.7, evidence: '2026-12-09/session-c' },
+  ], { date: '2026-12-09' })
+  assert.ok(later.text.includes('  [合并自] pref-2（2026-12-08 语义重复）'), 'the merge evidence survives a later profile write')
+  assert.ok(later.text.includes('## 已作废'), 'the retired section is not dropped by a later write')
+  assert.strictEqual(parseProfile(later.text, PROFILE_SECTIONS).get('archive')[0].id, 'pref-2')
+})
+
+ok('consolidate: a cross-section group is rejected and the document is untouched', () => {
+  let text = emptyProfile(PROFILE_SECTIONS, '用户画像')
+  text = addPreference(text, '偏好自动化、少人工干预', '2026-11-01', 'session-a')
+  text = applySuggestions(text, PROFILE_SECTIONS, [
+    { kind: 'style', text: '喜欢先给结论再展开细节', confidence: 0.8, evidence: '2026-11-02/session-b' },
+  ], { date: '2026-11-02' }).text
+  const result = applyMerges({ kind: 'profile', text }, [
+    { keep: 'style-1', absorb: ['pref-1'], why: '看起来像同一件事' },
+  ], '2026-12-08', 'style')
+  assert.strictEqual(result.changed, false)
+  assert.strictEqual(result.groups, 0)
+  assert.strictEqual(result.rejected, 1)
+  assert.ok(result.reasons[0].includes('跨分区'), result.reasons.join('；'))
+  assert.strictEqual(result.text, text, 'byte-identical when nothing is applied')
+})
+
+ok('consolidate: a pinned entry is always the survivor and is never absorbed', () => {
+  let text = emptyProfile(PROFILE_SECTIONS, '用户画像')
+  text = addPreference(text, '偏好自动化、少人工干预', '2026-11-01', 'session-a')
+  text = addPreference(text, '希望模型自己执行、人只审核', '2026-11-02', 'session-b')
+  text = setPinned(text, PROFILE_SECTIONS, 'pref-2', true, { title: '用户画像' }).text
+  const result = applyMerges({ kind: 'profile', text }, [
+    { keep: 'pref-1', absorb: ['pref-2'], why: '同一件事' },
+  ], '2026-12-08', 'preference')
+  assert.strictEqual(result.groups, 1)
+  assert.strictEqual(result.absorbed, 1)
+  const state = parseProfile(result.text, PROFILE_SECTIONS)
+  assert.deepStrictEqual(state.get('preference').map((entry) => entry.id), ['pref-2'])
+  assert.strictEqual(state.get('preference')[0].pinned, true)
+  assert.ok(result.text.includes('  [合并自] pref-1（2026-12-08 语义重复）'))
+  assert.deepStrictEqual(state.get('archive').map((entry) => entry.id), ['pref-1'])
+})
+
+ok('consolidate: the rule section never participates, even when the model sends it', () => {
+  const text = [
+    '---', 'version: 2', 'updatedAt: 2026-12-01T00:00:00.000Z', 'title: 教训', '---', '',
+    '## 铁律', '',
+    '- [rule-1] [作用域 全局] [来源 人] [确认 2026-11-01] 删文件前先确认绝对路径',
+    '- [rule-2] [作用域 全局] [来源 人] [确认 2026-11-02] 删除前必须确认路径',
+    '',
+    '## 时效经验', '',
+    '## 已作废', '',
+  ].join('\n')
+  const result = applyMerges({ kind: 'lessons', text }, [
+    { keep: 'rule-1', absorb: ['rule-2'], why: '都是删前确认' },
+  ], '2026-12-08', 'exp')
+  assert.strictEqual(result.changed, false)
+  assert.strictEqual(result.groups, 0)
+  assert.strictEqual(result.rejected, 1)
+  assert.ok(result.reasons[0].includes('铁律'), result.reasons.join('；'))
+  assert.strictEqual(result.text, text)
+
+  // 时效经验可以并；保留者的原句与 [触发] 续行都不动，作废条目的 [合并自] 续行
+  // 也必须活过下一次教训写盘（否则证据链会在每天的教训合并里被吞掉）。
+  const expText = [
+    '---', 'version: 3', 'updatedAt: 2026-12-01T00:00:00.000Z', 'title: 教训', '---', '',
+    '## 铁律', '',
+    '## 时效经验', '',
+    '- [exp-1] [作用域 全局] [确认 2026-11-01] 改之前先复现（锚点：2026-11-01 · 先复现）',
+    '  [触发] 复现, 测试',
+    '- [exp-2] [作用域 全局] [确认 2026-11-02] 动手改代码前先跑一遍复现',
+    '',
+    '## 已作废', '',
+  ].join('\n')
+  const mergedLessons = applyMerges({ kind: 'lessons', text: expText }, [
+    { keep: 'exp-2', absorb: ['exp-1'], why: '同一个做法' },
+  ], '2026-12-08', 'exp')
+  assert.strictEqual(mergedLessons.groups, 1)
+  const lessonState = parseLessons(mergedLessons.text)
+  assert.strictEqual(lessonState.get('exp').length, 1)
+  assert.strictEqual(lessonState.get('exp')[0].id, 'exp-1', 'the earliest confirmation survives')
+  assert.deepStrictEqual(lessonState.get('exp')[0].triggers, ['复现', '测试'], 'triggers survive the move')
+  assert.strictEqual(lessonState.get('archive')[0].id, 'exp-2')
+  assert.ok(mergedLessons.text.includes('  [合并自] exp-2（2026-12-08 语义重复）'), mergedLessons.text)
+  const appended = applyLessonSuggestions(mergedLessons.text, [
+    { section: 'exp', text: '发布前先跑完整测试', scope: '全局', anchor: { date: '2026-12-09', session: '', note: '新经验' } },
+  ], { date: '2026-12-09' })
+  assert.ok(appended.text.includes('  [合并自] exp-2（2026-12-08 语义重复）'), 'the merge continuation survives a later lessons write')
+  assert.strictEqual(parseLessons(appended.text).get('archive')[0].id, 'exp-2')
+})
+
+ok('consolidate: thirty model groups apply twenty and reject the rest', () => {
+  // 手写 60 条：只测上限裁决，不需要经过 applySuggestions 的相似度合并。
+  const lines = [
+    '---', 'version: 1', 'updatedAt: 2026-12-01T00:00:00.000Z', 'title: 用户画像', '---', '',
+    '## 手动锁定', '', '## 稳定偏好', '',
+  ]
+  for (let index = 1; index <= 60; index += 1) {
+    lines.push(`- [pref-${index}] [置信度 0.80] [最后验证 2026-11-01] 偏好条目 ${index}`)
+  }
+  lines.push('', '## 沟通习惯', '', '## 思维模式', '', '## 雷区', '')
+  const text = lines.join('\n')
+  const groups = []
+  for (let index = 1; index <= 59; index += 2) {
+    groups.push({ keep: `pref-${index}`, absorb: [`pref-${index + 1}`], why: '同义' })
+  }
+  assert.strictEqual(groups.length, 30)
+  const result = applyMerges({ kind: 'profile', text }, groups, '2026-12-08', 'preference')
+  assert.strictEqual(result.groups, CONSOLIDATE_LIMITS.maxGroups)
+  assert.strictEqual(result.absorbed, CONSOLIDATE_LIMITS.maxGroups, 'one absorb per pair')
+  assert.strictEqual(result.rejected, 10)
+  assert.ok(result.reasons.every((reason) => reason.includes('上限')), result.reasons.join('；'))
+})
+
+ok('consolidate: running the same merge twice is idempotent', () => {
+  let text = emptyProfile(PROFILE_SECTIONS, '用户画像')
+  text = addPreference(text, '偏好自动化、少人工干预', '2026-11-01', 'session-a')
+  text = addPreference(text, '希望模型自己执行、人只审核', '2026-11-02', 'session-b')
+  text = addPreference(text, '能少参与就少参与', '2026-11-03', 'session-c')
+  const groups = [{ keep: 'pref-1', absorb: ['pref-2', 'pref-3'], why: '同一件事' }]
+  const first = applyMerges({ kind: 'profile', text }, groups, '2026-12-08', 'preference')
+  assert.strictEqual(first.groups, 1)
+  assert.strictEqual(first.absorbed, 2)
+  const second = applyMerges({ kind: 'profile', text: first.text }, groups, '2026-12-09', 'preference')
+  assert.strictEqual(second.groups, 0, 'already-merged entries never merge again')
+  assert.strictEqual(second.changed, false)
+  assert.strictEqual(second.text, first.text, 'the document is byte-identical the second time')
+})
+
+ok('consolidate: a failed model call only warns and the rest of the digest still runs', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-consolidate-fail-'))
+  const sessionsRoot2 = path.join(root, 'sessions')
+  writeIndexSession(sessionsRoot2, { id: 'session-consol1', at: Date.now() - 60000 })
+  const paths = digestPathsFor(root, sessionsRoot2)
+  let profile = emptyProfile(PROFILE_SECTIONS, '用户画像')
+  profile = addPreference(profile, '偏好自动化、少人工干预', todayKey(), 'p1')
+  profile = addPreference(profile, '希望模型自己执行、人只审核', todayKey(), 'p2')
+  fs.writeFileSync(paths.profileFile, profile, 'utf8')
+  const logs = []
+  const warnings = []
+  const ctx = {
+    llm: {
+      stream: async function* (request) {
+        const system = request.messages[0].content[0].text
+        if (system.includes('语义归并器')) throw new Error('consolidate boom')
+        if (system.includes('会话抽取器')) {
+          yield { type: 'text', text: JSON.stringify({ topic: 'T', observations: [{ kind: 'style', text: '喜欢直接', confidence: 0.7 }], self: [], lessons: [], unresolved: [] }) }
+          return
+        }
+        if (system.includes('日记作者')) {
+          yield { type: 'text', text: JSON.stringify({ summary: ['一天'], unresolved: [], observations: [], lessons: [] }) }
+          return
+        }
+        if (system.includes('用户画像编辑')) {
+          yield { type: 'text', text: JSON.stringify({ add: [] }) }
+          return
+        }
+        if (system.includes('工作画像归纳器')) {
+          yield { type: 'text', text: JSON.stringify({ fields: { role: { text: '', basis: [] } } }) }
+          return
+        }
+        yield { type: 'text', text: '{}' }
+      },
+    },
+  }
+  const config = { ...digestTestConfig, autoApply: true }
+  const report = await runDigest(ctx, config, paths, {}, (message) => logs.push(message), {
+    warn: (message) => {
+      logs.push(message)
+      warnings.push(message)
+    },
+  })
+  assert.strictEqual(report.skipped, false)
+  assert.ok(fs.existsSync(report.daily), 'the daily note still got written')
+  assert.strictEqual(report.consolidate.failed, 1)
+  assert.ok(warnings.some((message) => message.includes('consolidate: skipped')), warnings.join('\n'))
+  assert.strictEqual(fs.readFileSync(paths.profileFile, 'utf8'), profile, 'a failed merge never rewrites the profile')
 })
 
 await Promise.all(pending)
