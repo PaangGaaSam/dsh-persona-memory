@@ -8,7 +8,9 @@ import {
   bumpVersion,
   findEntry,
   nextId,
+  nextIdFromIds,
   parseDoc,
+  prependEntry,
   renderDoc,
   renderEntryLine,
   replaceEntry,
@@ -182,6 +184,114 @@ ok('doc: append-only rejects a rewritten sentence, a changed tag and a deletion'
 
   // 结构化违规可以被调用方换成自己的措辞。
   assert.strictEqual(appendOnlyViolations(before, removed, { spec: SPEC }).length, 1)
+})
+
+ok('doc: prependEntry puts a new entry before the existing ones', () => {
+  const model = parseDoc(DOC, SPEC)
+  prependEntry(model, 'fact', {
+    id: 'fact-20',
+    text: '人刚说的，排最前。',
+    tags: { scope: '全局' },
+    extraTags: [],
+    anchorText: '',
+    suffixes: {},
+    continuations: { verify: '', evidence: [], prompt: '' },
+  })
+  const ids = parseDoc(renderDoc(model), SPEC).sections.get('fact').map((entry) => entry.id)
+  assert.deepStrictEqual(ids, ['fact-20', 'fact-1', 'fact-2'])
+  const lines = renderDoc(model).split('\n')
+  const at = lines.findIndex((line) => line.startsWith('- [fact-20]'))
+  assert.strictEqual(lines[at - 1].trim(), '## 事实', '插在标题下面第一行，不是分区末尾')
+
+  // 分区不存在时新建，仍保持「标题 + 条目」的形态。
+  const bare = parseDoc('## 事实\n', SPEC)
+  prependEntry(bare, 'fact', { id: 'fact-1', text: '第一条。', tags: { scope: '全局' }, extraTags: [], anchorText: '', suffixes: {}, continuations: { verify: '', evidence: [], prompt: '' } })
+  assert.strictEqual(renderDoc(bare), '## 事实\n- [fact-1] [作用域 全局] 第一条。\n')
+})
+
+ok('doc: mutableTags is the only door for an in-place state rewrite', () => {
+  const STATE_SPEC = {
+    sections: [{ key: 'rule', title: '铁律' }],
+    archiveKey: 'archive',
+    archiveTitle: '已作废',
+    tags: [
+      { key: 'scope', label: '作用域' },
+      { key: 'pending', label: '待确认', flag: true },
+    ],
+    continuations: [
+      { key: 'method', label: '类型', value: '方法论', mutable: true },
+    ],
+  }
+  const before = parseDoc([
+    '## 铁律',
+    '- [rule-1] [作用域 全局] [待确认] 一条等待批准的铁律',
+    '- [rule-2] [作用域 全局] 一条普通铁律',
+    '',
+  ].join('\n'), STATE_SPEC)
+
+  // 状态改写：去掉 [待确认] + 补上 [类型 方法论]，白名单放行。
+  const after = parseDoc([
+    '## 铁律',
+    '- [rule-1] [作用域 全局] 一条等待批准的铁律',
+    '  [类型 方法论]',
+    '- [rule-2] [作用域 全局] 一条普通铁律',
+    '',
+  ].join('\n'), STATE_SPEC)
+  assert.doesNotThrow(() => assertAppendOnly(before, after, { mutableTags: ['pending'] }))
+
+  // 不传白名单：状态标签被改写就是违规，不能顺手放宽成「标签随便改」。
+  assert.throws(
+    () => assertAppendOnly(before, after),
+    (error) => error.violations.some((violation) => violation.kind === 'tag' && violation.key === 'pending'),
+  )
+
+  // 白名单只对列出的标签生效：作用域改写照样拦。
+  const scopeChanged = parseDoc([
+    '## 铁律',
+    '- [rule-1] [作用域 本机] [待确认] 一条等待批准的铁律',
+    '- [rule-2] [作用域 全局] 一条普通铁律',
+    '',
+  ].join('\n'), STATE_SPEC)
+  assert.throws(
+    () => assertAppendOnly(before, scopeChanged, { mutableTags: ['pending'] }),
+    (error) => error.violations.some((violation) => violation.kind === 'tag' && violation.key === 'scope'),
+  )
+})
+
+ok('doc: section aliases, suffix fields, flag tags and fixed continuations round-trip', () => {
+  const RICH_SPEC = {
+    sections: [{ key: 'core', title: '我认为我是谁', aliases: ['核心性格'], prefix: 'core' }],
+    archiveTitle: '已作废',
+    tags: [
+      { key: 'pinned', label: 'P1', aliases: ['P0'], flag: true },
+      { key: 'confidence', label: '置信度' },
+    ],
+    suffixes: [{ key: 'evidence', label: '证据' }],
+    continuations: [{ key: 'method', label: '类型', value: '方法论' }],
+  }
+  const text = [
+    '## 核心性格',
+    '- [core-1] [P0] [置信度 0.80] 我先查证据再下结论（证据：2026-11-01/session-a、2026-11-02/session-b）',
+    '  [类型 方法论]',
+    '',
+  ].join('\n')
+  const model = parseDoc(text, RICH_SPEC)
+  const entry = model.sections.get('core')[0]
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(entry.tags, 'pinned'), true, '[P0] 是 [P1] 的别名')
+  assert.strictEqual(entry.suffixes.evidence, '2026-11-01/session-a、2026-11-02/session-b')
+  assert.strictEqual(entry.continuations.method, true)
+  assert.strictEqual(renderDoc(model), text, '行缓冲往返不动别名标题')
+  assert.strictEqual(
+    renderEntryLine(entry, RICH_SPEC),
+    '- [core-1] [P1] [置信度 0.80] 我先查证据再下结论（证据：2026-11-01/session-a、2026-11-02/session-b）\n  [类型 方法论]',
+    '重新渲染时写规范标签，并把后缀和固定值续行拼回去',
+  )
+})
+
+ok('doc: id strategies cover both max+1 and gap filling', () => {
+  assert.strictEqual(nextIdFromIds(['a-1', 'a-3'], 'a'), 'a-4')
+  assert.strictEqual(nextIdFromIds(['a-1', 'a-3'], 'a', { strategy: 'gap' }), 'a-2')
+  assert.strictEqual(nextIdFromIds([], 'a'), 'a-1')
 })
 
 await Promise.resolve()
