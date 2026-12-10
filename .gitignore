@@ -21,3 +21,4 @@ Thumbs.db
 
 # 并行开发用的本地 worktree
 .worktrees/
+.acl-backup/

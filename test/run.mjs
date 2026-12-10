@@ -8,6 +8,7 @@ import { Readable } from 'node:stream'
 // 文档引擎的检查放在独立文件里，但必须在同一个入口跑：仓库只有 `node test/run.mjs`
 // 一个测试命令，分开跑等于第二条命令会慢慢被忘掉。
 import './doc.test.mjs'
+import './cognition.test.mjs'
 import { collectSessions, decodeSessionLog, parseSessionLog, readSessionFile, scanIncremental } from '../lib/collector.js'
 import { composeConfig, EDITABLE_KEYS, loadOverrides, publicConfig, saveOverrides } from '../lib/config.js'
 import { applyMerges, assertNoRewrite, CONSOLIDATE_LIMITS, oppositeStanceConflict, parseMergeGroups, parseUpscaleGroups, planMerge, planUpscale, polarityConflict, profileConflictIds, renderMergeContinuation, stanceOf } from '../lib/consolidate.js'
