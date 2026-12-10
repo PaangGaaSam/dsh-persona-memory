@@ -9,6 +9,7 @@ import { Readable } from 'node:stream'
 // 一个测试命令，分开跑等于第二条命令会慢慢被忘掉。
 import './doc.test.mjs'
 import './cognition.test.mjs'
+import './feedback.test.mjs'
 import { collectSessions, decodeSessionLog, parseSessionLog, readSessionFile, scanIncremental } from '../lib/collector.js'
 import { composeConfig, EDITABLE_KEYS, loadOverrides, publicConfig, saveOverrides } from '../lib/config.js'
 import { applyMerges, assertNoRewrite, CONSOLIDATE_LIMITS, oppositeStanceConflict, parseMergeGroups, parseUpscaleGroups, planMerge, planUpscale, polarityConflict, profileConflictIds, renderMergeContinuation, stanceOf } from '../lib/consolidate.js'
