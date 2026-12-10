@@ -220,6 +220,21 @@ ok('双写：对账失败时整批不写，源文件不受影响', () => {
   assert.ok(fs.readFileSync(path.join(dir, 'cognition', 'relations.json')).equals(before), '被拒的一批不该改动已落盘文件')
 })
 
+ok('形态：通道清单来自配置，只在变化时追加快照', () => {
+  const dir = temp('dsh-cog-form-')
+  fs.writeFileSync(path.join(dir, 'profile.md'), '---\nversion: 1\nupdatedAt: 2026-12-10T00:00:00.000Z\ntitle: 用户画像\n---\n\n## 稳定偏好\n\n## 已作废\n', 'utf8')
+  fs.writeFileSync(path.join(dir, 'facts.md'), '---\nversion: 1\nupdatedAt: 2026-12-10T00:00:00.000Z\ntitle: 事实\n---\n\n## 事实\n\n## 已作废\n', 'utf8')
+  const paths = { root: dir, profileFile: path.join(dir, 'profile.md'), factsFile: path.join(dir, 'facts.md') }
+  cognitionStage(paths, { formChannels: ['对话', '文件'] }, '2026-12-10', () => {})
+  const first = readSelf(dir)
+  assert.strictEqual(first.form.snapshots.length, 1)
+  assert.deepStrictEqual(first.form.snapshots[0].channels, ['对话', '文件'])
+  cognitionStage(paths, { formChannels: ['对话', '文件'] }, '2026-12-10', () => {})
+  assert.strictEqual(readSelf(dir).form.snapshots.length, 1, '同样的通道不该再追一条')
+  cognitionStage(paths, { formChannels: ['对话', '文件', '命令'] }, '2026-12-10', () => {})
+  assert.strictEqual(readSelf(dir).form.snapshots.length, 2)
+})
+
 ok('关闭开关：cognitionEnabled=false 时整段跳过', () => {
   const dir = temp('dsh-cog-off-')
   const result = cognitionStage({ root: dir }, { cognitionEnabled: false }, '2026-12-10', () => {})
