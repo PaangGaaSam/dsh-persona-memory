@@ -1104,3 +1104,47 @@ title: 助手性格
 - 22 个写入场景（锁定插入、建议合并、候选晋升、批准替换、溢出满池替换、作废、置顶、真实文件上的写入）抹掉 `updatedAt` 后逐字节一致
 - 6 种篡改（改原句 / 删条目 / 改作用域 / 改触发词 / 改合并证据 / 改锚点）新旧返回同一批违规
 - 一个已知的放宽：旧 `ENTRY_RE` 要求标签按固定顺序，新引擎按标签名扫描、接受任意顺序。真实数据与夹具都是规范顺序，只有手改乱序行会从「整段当句子」变成「正确解析」
+
+## 40. v0.6.0：P2a —— 认知对象层（双写，只写不读）
+
+### 40.1 四个新模块
+
+| 模块 | 文件 | 内容 |
+|---|---|---|
+| `lib/objects.js` | `cognition/objects.json` | 对象表：`person / agent / project / thing`，带别名（「小龙虾」「花生」归一个对象）与 `primary` |
+| `lib/relations.js` | `cognition/relations.json` | 每对象一条关系：`beliefs[]` + `count/first_at/last_at` + `attitude/importance`（出厂 60）+ agent 才有的 `trust`（50）+ 推断项 `image` |
+| `lib/self-model.js` | `cognition/self.json` | 自我认识：identity / age / gender / stance / form 快照 / can[] / cannot[]；`uptime` 是派生值不落盘 |
+| `lib/experience.js` | `cognition/{facts,reflections,methods}.jsonl` | 经验三阶：事实 / 复盘 / 方法论；复盘与方法论带硬校验，方法论状态按 §4.4 五条规则纯函数计算 |
+
+### 40.2 双写与原子性
+
+`digest.js` 新增 `planCognition` + `applyCognitionPlan` + `reconcileCognition`，由 `cognitionStage` 接入日更（语义归并/上卷之后、教训之前）：
+
+1. 生成计划（不写盘）
+2. 写临时文件 → 读回对账（画像活跃条数 vs 关系信念条数、事实活跃条数 vs facts.jsonl 覆盖数）
+3. 对账通过才 `rename` 替换；失败则删掉自己的临时文件，原文件从未被打开写
+
+**幂等**：日更每晚都跑，内容没变的文件直接跳过（不重写），所以「重跑两遍字节不变」是可验证的，而不是碰巧。
+
+### 40.3 真实数据第一次双写
+
+```
+cognition: 对象 4 / 关系 1 / 信念 +183（共 183）/ 事实 +21（共 21）
+第二轮：    信念 +0 / 事实 +0 / written 0        ← 幂等
+对账：      画像活跃 183 = 信念 183；事实活跃 21 = 事实 21
+```
+
+产物：`objects.json` 891 B、`relations.json` 60.7 KB（183 条信念）、`self.json` 209 B、`facts.jsonl` 7.3 KB（21 条）。
+
+### 40.4 配置与路由
+
+- `cognitionEnabled`（默认 true）：整段可关，用于对比「加这层之前」的行为
+- `GET /cognition`：只读视图（对象 / 关系 / 自我认识 / 三阶计数），P5 的面板改版直接用它
+
+### 40.5 已知缺口
+
+1. **形态快照为空**（`form.snapshots: []`）：形态应当从「当前可用工具面」派生，但日更阶段拿不到工具清单，需要宿主在调用时把 channels 传进来。
+2. **复盘与方法论还没有产出**：这批只写事实与信念；复盘要模型判断「有没有更好的解法」，属于 P2b。
+3. **旧四层仍是唯一注入来源**：新对象层只写不读，`/cognition` 路由也要重启插件后才可用。
+
+验收：`node test/run.mjs` → **215 + 12（文档引擎）+ 16（认知对象层）**。
