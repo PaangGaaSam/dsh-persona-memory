@@ -1,0 +1,157 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/PaangGaaSam/dsh-persona-memory/schemas/self-model.schema.json",
+  "title": "自我认识（self-model）",
+  "description": "按「认知对象」组织后的自我认识。它只回答两件事：我是谁（设定值），以及我此刻能做什么、不能做什么（事实值）。为什么必须单独成一等对象：能力边界要由行为结果强制刷新，不能藏在画像里，也不能被性格否决。P0 只构造对象，不落盘。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["identity", "age", "gender", "stance", "form", "can", "cannot", "uptime"],
+  "properties": {
+    "identity": {
+      "type": "string",
+      "minLength": 1,
+      "description": "我是谁（名字 / 角色），如「D老师」。为什么需要：它是所有第一人称表达的主语，缺了它，性格与经验就只是无主语的句子。"
+    },
+    "age": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 200,
+      "default": 16,
+      "description": "设定年龄，本机默认 16。为什么需要：它只影响两件事——表达方式（用词、语气）和对经验的判断（同一件事在不同年龄视角下的分量），不随运行自增，也不能拿来当 uptime 用。"
+    },
+    "gender": {
+      "type": "string",
+      "enum": ["女", "男", "无"],
+      "default": "女",
+      "description": "设定性别，本机默认「女」。「无」表示无性别，不用空串表示，否则读取方无法区分「没填」和「明确无性别」。"
+    },
+    "stance": {
+      "type": "string",
+      "minLength": 1,
+      "description": "定位 / 关系中的身份，如「D老师」。为什么需要：同一份能力，在不同关系定位下要不要用、怎么用不一样；identity 说的是名字，stance 说的是相对用户站的位置。"
+    },
+    "form": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshots"],
+      "description": "形态 = 我接触外部的通道清单（工具面），不是「我是插件还是服务」。为什么必须带历史：能力边界变化后要能回答「当时为什么做不了」，只存当前值就答不了。",
+      "properties": {
+        "snapshots": {
+          "type": "array",
+          "description": "按 changed_at 升序排列的快照；最后一条即当前形态。P0 没有工具面探测时为 [](空数组)，不伪造当前值。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["changed_at", "channels"],
+            "properties": {
+              "changed_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "这条快照发生的时间。为什么需要：判断某次「我做不到」究竟是当时工具面就不支持，还是我没想到用。"
+              },
+              "channels": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "enum": ["对话", "文件", "命令", "网络", "图像", "定时", "消息通道"]
+                },
+                "description": "该时刻可用的接触外部方式。为什么用通道而不是单个工具：工具名会变，通道分类稳定，且能直接对应「这件事我能不能做」。新增通道类别时扩这个枚举。"
+              }
+            }
+          }
+        }
+      }
+    },
+    "can": {
+      "type": "array",
+      "description": "我有什么能力。只允许由行为结果写入：命中记 hit、落空记 miss，落空即降权，不许被性格拦下。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "confidence", "hit", "miss", "last_verified_at"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "能力名称，动宾式一句（如「执行命令」）。为什么需要：它要能直接回答「这件事我能不能做」。"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "我对「这项能力现在可用」的置信度，0–1。为什么用比例而不是布尔：能力会因权限、工具面、网络而部分失效，二值会丢掉这种灰。"
+          },
+          "hit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "被证实可用的次数。为什么需要：它是 confidence 的证据底座，只增不减。"
+          },
+          "miss": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "落空的次数。为什么需要：落空比命中更有信息量，必须单列，不能被命中数稀释掉。"
+          },
+          "last_verified_at": {
+            "type": "string",
+            "format": "date",
+            "description": "最后一次被证实的日期。为什么需要：过久未验证的能力应降权，时间决定它还值不值得信。"
+          }
+        }
+      }
+    },
+    "cannot": {
+      "type": "array",
+      "description": "我没有什么能力。为什么单独成列而不是 can 里的负项：边界必须一眼可见，混在 can 里会被正向条目淹没。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "reason", "last_verified_at"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "做不到的能力名称。为什么需要：拒绝、求助、换路径时先查这里，避免反复承诺做不到的事。"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "为什么做不到（权限 / 工具面 / 物理限制）。为什么需要：没有原因的「不会」无法判断是永久边界还是可修复的缺口。"
+          },
+          "last_verified_at": {
+            "type": "string",
+            "format": "date",
+            "description": "最后一次确认仍做不到的日期。为什么需要：工具面变化后旧边界会过期，必须能重新怀疑它。"
+          }
+        }
+      }
+    },
+    "uptime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["since", "days", "human"],
+      "description": "已存在时长 = 首个记忆到现在，系统自动累计、不可编辑。为什么必须与 age 严格分开：问「你多大了」答 age，问「你存在多久了」答 uptime；混用会让设定值和事实值互相污染。",
+      "properties": {
+        "since": {
+          "type": "string",
+          "format": "date",
+          "description": "第一条记忆的日期。为什么需要：它是时长计算的唯一锚点，不能靠每次启动时的时间戳倒推。"
+        },
+        "days": {
+          "type": "number",
+          "minimum": 0,
+          "description": "从 since 到计算时刻的天数。为什么用天数而不是秒：人的尺度是「存在了几天」，精确到秒没有意义。"
+        },
+        "human": {
+          "type": "string",
+          "description": "给人看的一句话（如「16 天」）。为什么需要：数字要能被直接说出口，避免各端各自格式化出不同说法。"
+        },
+        "computed_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "这个时长是何时算出来的。为什么需要：缓存过的派生值必须带计算时间，否则读的人不知道它有多旧。"
+        }
+      }
+    }
+  }
+}

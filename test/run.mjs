@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { collectSessions, decodeSessionLog, parseSessionLog, readSessionFile, scanIncremental } from '../lib/collector.js'
 import { composeConfig, EDITABLE_KEYS, loadOverrides, publicConfig, saveOverrides } from '../lib/config.js'
@@ -76,6 +77,7 @@ import { decodeWorkspaceDir, normalizeProjectPath, projectForPath, readProjects,
 import { decideSlot, nextSlotAfter } from '../lib/schedule.js'
 import { runSlash, SLASH_COMMANDS } from '../lib/slash.js'
 import { normalizeTimeText, parseTimeOfDay, resolveDshHome, todayKey } from '../lib/util.js'
+import { classifyEntry, deriveObjects, renderSplitReport, STANCE_RULES } from '../lib/cognize.js'
 
 let passed = 0
 const pending = []
@@ -7094,6 +7096,181 @@ ok('upscale: mode off makes no model call and writes no lesson report either', a
   assert.ok(logs.includes('upscale: skipped (off)'))
   assert.strictEqual(fs.existsSync(path.join(root, 'history', 'upscale-2026-12-08.md')), false)
   assert.strictEqual(fs.readFileSync(paths.lessonsFile, 'utf8'), text)
+})
+
+ok('cognize: classifyEntry routes the four subjects and leaves an unclassified reason', () => {
+  const relation = classifyEntry('用户希望改动后直接重启并告知结果。', { source: 'profile' })
+  assert.strictEqual(relation.object, 'relation')
+  assert.deepStrictEqual(relation.target, { type: 'person', id: 'user' })
+  const self = classifyEntry('我不会直接输出舵机命令，先定义本地运动层。', { source: 'persona' })
+  assert.strictEqual(self.object, 'self')
+  const experience = classifyEntry('上次迁移数据先跑演练，结果一次通过。')
+  assert.strictEqual(experience.object, 'experience')
+  const personality = classifyEntry('我习惯先把结论放最前面。')
+  assert.strictEqual(personality.object, 'personality')
+  const unclassified = classifyEntry('配色应当统一跟随系统。')
+  assert.strictEqual(unclassified.object, 'unclassified')
+  assert.ok(unclassified.reason.length > 0)
+  assert.strictEqual(STANCE_RULES.length, 7)
+})
+
+ok('cognize: deriveObjects sends profile to beliefs, lessons to experience and persona to self/personality', () => {
+  const profileText = [
+    '## 稳定偏好',
+    '- [pref-1] [置信度 0.80] [最后验证 2026-11-10] 用户希望先给结论。（证据：2026-11-10/session-a）',
+    '- [pref-2] [置信度 0.70] [最后验证 2026-11-11] 用户偏好中文回复。',
+  ].join('\n')
+  const lessonsText = [
+    '## 时效经验',
+    '- [exp-1] [作用域 全局] [确认 2026-11-12] 改完代码先跑测试。（锚点：2026-11-12/session-a）',
+  ].join('\n')
+  const factsText = '## 事实\n- [fact-1] [作用域 本机] [确认 2026-11-12] DSH 装在 D:\\deepseekharness。'
+  const personaText = [
+    '## 我认为我是谁',
+    '- [cand-1] [置信度 0.80] [最后验证 2026-11-10] 我不会直接输出舵机命令。（证据：2026-11-10/session-a）',
+    '- [cand-2] [置信度 0.70] [最后验证 2026-11-10] 我习惯先给结论。（证据：2026-11-10/session-a）',
+  ].join('\n')
+  const result = deriveObjects({ profileText, lessonsText, factsText, personaText })
+  assert.strictEqual(result.relations.beliefs.length, 2)
+  assert.strictEqual(result.selfModel.cannot.length, 1)
+  assert.strictEqual(result.experience.length, 2)
+  assert.strictEqual(result.personality.length, 1)
+  assert.strictEqual(result.unclassified.length, 0)
+  assert.strictEqual(result.stats.byObject.relation, 2)
+  assert.strictEqual(result.stats.experienceKinds.fact, 1)
+  assert.strictEqual(result.stats.total, 6)
+})
+
+ok('cognize: relations start at the 60 pass line with count left open for P0', () => {
+  const result = deriveObjects({ profileText: '## 稳定偏好\n- [pref-1] [置信度 0.80] 用户希望先给结论。' })
+  assert.strictEqual(result.relations.attitude, 60)
+  assert.strictEqual(result.relations.importance, 60)
+  assert.strictEqual(result.relations.count, null)
+  assert.strictEqual(result.relations.image.inferred, true)
+})
+
+ok('cognize: split report renders four object names, the cross-table header and the rule chain', () => {
+  const result = deriveObjects({
+    profileText: '## 稳定偏好\n- [pref-1] [置信度 0.80] 用户希望先给结论。\n## 雷区\n- [avoid-1] [置信度 0.80] 用户不接受未查证就下结论。',
+  })
+  const report = renderSplitReport(result, { generatedAt: '2026-12-10T00:00:00.000Z', sourceDir: 'C:/tmp', channels: ['对话'] })
+  for (const name of ['自我认识', '我的关系', '我的经验', '性格']) assert.ok(report.includes(name), name)
+  assert.ok(report.includes('| 原分区 |'))
+  assert.ok(report.includes('### 1.1 来源文件 × 新归属'))
+  assert.ok(report.includes('分类规则链'))
+  assert.ok(report.includes('判不了'))
+})
+
+ok('cognize: deriveObjects never mutates the files it reads (temp dir, not the real store)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pm-cognize-'))
+  const sources = {
+    'profile.md': '## 稳定偏好\n- [pref-1] [置信度 0.80] [最后验证 2026-11-10] 用户希望先给结论。',
+    'lessons.md': '## 时效经验\n- [exp-1] [作用域 全局] [确认 2026-11-12] 改完代码先跑测试。',
+    'facts.md': '## 事实\n- [fact-1] [作用域 本机] [确认 2026-11-12] DSH 装在 D:\\deepseekharness。',
+    'persona.md': '## 我认为我是谁\n- [cand-1] [置信度 0.80] [最后验证 2026-11-10] 我不会直接输出舵机命令。',
+  }
+  for (const [name, body] of Object.entries(sources)) fs.writeFileSync(path.join(root, name), body, 'utf8')
+  const digest = () => Object.fromEntries(Object.keys(sources).map((name) => [
+    name,
+    createHash('sha256').update(fs.readFileSync(path.join(root, name))).digest('hex'),
+  ]))
+  const before = digest()
+  const read = (name) => fs.readFileSync(path.join(root, name), 'utf8')
+  deriveObjects({
+    profileText: read('profile.md'),
+    lessonsText: read('lessons.md'),
+    factsText: read('facts.md'),
+    personaText: read('persona.md'),
+    channels: ['对话'],
+  })
+  assert.deepStrictEqual(digest(), before)
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+ok('cognize: every unclassified entry carries a non-empty reason', () => {
+  const result = deriveObjects({ profileText: '## 稳定偏好\n- [pref-1] [置信度 0.80] ????????????' })
+  assert.strictEqual(result.unclassified.length, 1)
+  assert.ok(result.unclassified[0].reason.length > 0)
+  assert.ok(result.unclassified[0].reason.includes('规则1-6'))
+  assert.strictEqual(result.stats.unclassified.bySource['profile.md'], 1)
+})
+
+ok('cognize: lessons 铁律 goes to experience as iron, not relation', () => {
+  const verdict = classifyEntry('用户没确认前不能提交代码到 GitHub', { source: 'lessons', section: 'rule', id: 'rule-2' })
+  assert.strictEqual(verdict.object, 'experience')
+  assert.strictEqual(verdict.rule, true)
+  assert.strictEqual(verdict.iron, true)
+  const result = deriveObjects({ lessonsText: '## 铁律\n- [rule-2] [作用域 全局] [确认 2026-11-11] 用户没确认前不能提交代码到 GitHub。' })
+  assert.strictEqual(result.relations.beliefs.length, 0)
+  assert.strictEqual(result.experience[0].kind, 'iron')
+  assert.strictEqual(result.stats.experienceKinds.iron, 1)
+})
+
+ok('cognize: lessons 时效经验 with a 用户 subject still goes to experience rule', () => {
+  const verdict = classifyEntry('用户说“先讨论别下手干”时，先停下实施方案。', { source: 'lessons', section: 'exp' })
+  assert.strictEqual(verdict.object, 'experience')
+  assert.strictEqual(verdict.rule, true)
+  assert.strictEqual(verdict.iron, false)
+  const result = deriveObjects({ lessonsText: '## 时效经验\n- [exp-2] [作用域 全局] [确认 2026-11-12] 用户说“先讨论别下手干”时，先停下实施方案。' })
+  assert.strictEqual(result.relations.beliefs.length, 0)
+  assert.strictEqual(result.experience[0].kind, 'rule')
+})
+
+ok('cognize: facts go to experience with project/world targets', () => {
+  const result = deriveObjects({
+    factsText: [
+      '## 事实',
+      '- [fact-1] [作用域 本机] [确认 2026-11-12] DSH 装在 D:\\deepseekharness。',
+      '- [fact-2] [作用域 项目:demo] [确认 2026-11-12] 演示项目的入口在 lib。',
+    ].join('\n'),
+  })
+  assert.strictEqual(result.unclassified.length, 0)
+  assert.strictEqual(result.experience.length, 2)
+  assert.deepStrictEqual(result.experience[0].target, { type: 'thing', id: 'world' })
+  assert.deepStrictEqual(result.experience[1].target, { type: 'project', id: 'demo' })
+  assert.strictEqual(result.stats.experienceKinds.fact, 2)
+})
+
+ok('cognize: first-person procedural sentences are rules, only capability words make self', () => {
+  const procedural = classifyEntry('我下结论前先查实际证据，不先给猜测。', { source: 'profile' })
+  assert.strictEqual(procedural.object, 'experience')
+  assert.strictEqual(procedural.rule, true)
+  const capability = classifyEntry('我不会执行未经确认的删除操作。', { source: 'persona' })
+  assert.strictEqual(capability.object, 'self')
+  const result = deriveObjects({
+    personaText: [
+      '## 我认为我是谁',
+      '- [cand-1] [置信度 0.80] [最后验证 2026-11-10] 我下结论前先查实际证据，不先给猜测。',
+      '- [cand-2] [置信度 0.80] [最后验证 2026-11-10] 我不会执行未经确认的删除操作。',
+    ].join('\n'),
+  })
+  assert.strictEqual(result.experience[0].kind, 'rule')
+  assert.strictEqual(result.selfModel.cannot.length, 1)
+})
+
+ok('cognize: capability window spans a whole sentence and keeps can/cannot polarity', () => {
+  const verdict = classifyEntry('我能读文件、执行命令，但做不到直接改远端数据库。', { source: 'profile' })
+  assert.strictEqual(verdict.object, 'self')
+  const result = deriveObjects({
+    profileText: '## 稳定偏好\n- [pref-1] [置信度 0.80] [最后验证 2026-11-10] 我能读文件、执行命令，但做不到直接改远端数据库。',
+  })
+  assert.strictEqual(result.selfModel.cannot.length, 1)
+  assert.ok(result.selfModel.cannot[0].reason.includes('做不到'))
+  assert.strictEqual(result.self.length, 1)
+})
+
+ok('cognize: lessons rule is never self, even when it contains 我不能', () => {
+  const verdict = classifyEntry('我不能提交代码到 GitHub', { source: 'lessons', section: 'rule', id: 'rule-2' })
+  assert.strictEqual(verdict.object, 'experience')
+  assert.strictEqual(verdict.iron, true)
+  assert.notStrictEqual(verdict.object, 'self')
+})
+
+ok('cognize: 我会先查证据再下结论 is a procedural rule, not a capability', () => {
+  const verdict = classifyEntry('我会先查证据再下结论', { source: 'profile' })
+  assert.notStrictEqual(verdict.object, 'self')
+  assert.strictEqual(verdict.object, 'experience')
+  assert.strictEqual(verdict.rule, true)
 })
 
 await Promise.all(pending)
