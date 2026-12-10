@@ -1,0 +1,132 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/PaangGaaSam/dsh-persona-memory/schemas/relations.schema.json",
+  "title": "我的关系（relation）",
+  "description": "一条关系记录：对象是一个人 / 一个项目 / 一件事，外加我对它的信念与两个 0–100 的分值。为什么必须按对象而不是按内容分类：同一句「用户不喜欢被追问」只有挂在「user」这个对象上才有意义，散在画像里就只是孤立条款。持久化文件 relations.json 是这类记录的数组；P0 只派生 user 一条，count 留空（未接会话索引）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["target", "beliefs", "count", "first_at", "last_at", "attitude", "importance", "image"],
+  "properties": {
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "description": "关系对象。为什么需要 type：等级和权重不能混用——人对项目、项目对事，衰减和重要性的算法不同。",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["person", "project", "event"],
+          "description": "对象类别：人 / 项目 / 事。为什么是这三类：会话里真正影响行为的只有「谁」「哪个工程」「哪次具体事件」，再细就会把对象切得太碎。"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "对象标识；人的情形下用户固定为 user。为什么需要稳定 id：条目迁移、去重、变更曲线都靠它对齐。"
+        }
+      }
+    },
+    "beliefs": {
+      "type": "array",
+      "description": "我对该对象的信念，一条一句。为什么单列而不是把画像整段搬过来：迁移时要能保留它原来挂在画像的哪个分区（tag），同时让每条都能被单独证伪。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tag", "text", "confidence", "asserted_at", "last_verified_at"],
+        "properties": {
+          "tag": {
+            "type": "string",
+            "enum": ["手动锁定", "稳定偏好", "沟通习惯", "思维模式", "雷区", "已作废", "铁律", "时效经验", "事实", "我认为我是谁", "我和你相处时的样子", "还没想清楚的"],
+            "description": "原分区名。为什么保留：分区本身携带语义（雷区比习惯更硬），迁移不能把这种区别抹平；也是回溯旧数据的唯一线索。枚举里同时收了教训、事实与自述的分区名——P0 允许规则 1 把「用户…」开头的非画像条目也挂到关系上，报告靠这个 tag 统计错挂，不靠它冒充画像条目。"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "description": "信念原文（第一人称会对用户说的话）。为什么不再改写：迁移只换挂载点，不改句子，否则无法核对拆得对不对。"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "这条信念的置信度，0–1，沿用画像里的值。为什么用比例：同一分区内条目证据强度不同，二值化会丢掉可信度差异。"
+          },
+          "asserted_at": {
+            "type": ["string", "null"],
+            "format": "date",
+            "description": "我最早什么时候开始这么认为（取最早证据日期）。为什么需要：它区分「一直是这么想的」和「最近才改的看法」。"
+          },
+          "last_verified_at": {
+            "type": ["string", "null"],
+            "format": "date",
+            "description": "最后一次被证实的日期，沿用画像的「最后验证」。为什么需要：没有复核时间，旧结论会无限期冒充当前结论。"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "证据原文（日期/会话）。为什么保留：迁移后仍要能回答「凭什么是这样」。"
+          }
+        }
+      }
+    },
+    "count": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "交互次数。为什么留空是合法值：P0 不接会话索引，宁可显式写 null 也不填一个编造的数字；接索引后才由真实交互累加。"
+    },
+    "first_at": {
+      "type": ["string", "null"],
+      "format": "date",
+      "description": "第一次交互的日期。为什么需要：跨度决定这段关系是「初识」还是「长期」，只靠次数判断不了。"
+    },
+    "last_at": {
+      "type": ["string", "null"],
+      "format": "date",
+      "description": "最近一次交互的日期。为什么需要：关系会衰减，最近互动时间是最直接的衰减输入。"
+    },
+    "attitude": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 60,
+      "description": "我对它的态度，0–100，默认 60（及格线，出厂值）。为什么需要：它决定我在模糊情况下是偏向配合还是偏向保留；每次相关经验按 feedback 强度调 ±(1..10)。"
+    },
+    "importance": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 60,
+      "description": "它对我的重要程度，0–100，默认 60。为什么和 attitude 分开：我很在意的东西不一定对我重要，两个轴混在一起就无法解释「不喜欢的项目仍要优先做」。"
+    },
+    "impression": {
+      "type": "string",
+      "description": "最近印象，一句话，带 asserted_at（由条目自身的 asserted_at 表达）。为什么需要：信念是长期结论，印象是最近一次交互的残留，两者时效不同。"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "inferred", "basis", "confidence"],
+      "description": "它对我的形象。为什么必须标 inferred：这是推断项，一旦被注入提示词就会变成自我实现——我「表现得像个被喜欢的人」，然后真的以为被喜欢。所以 P0 只存不注入。",
+      "properties": {
+        "value": {
+          "type": ["string", "null"],
+          "description": "推断出的形象（一句话）；P0 没有接入经验推断时为 null，表示「还没有依据」，不是「它对我没形象」。"
+        },
+        "inferred": {
+          "const": true,
+          "description": "恒为 true：该字段只能按经验推断，不允许手写或从自我描述归纳。为什么用 const 锁死：写成布尔可选项，实现迟早会把它当事实写入。"
+        },
+        "basis": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "支撑该推断的经验引用（经验 id / 日期+会话）。为什么需要：推断必须可被证伪，没有依据的推断就是偏见。"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "该推断的置信度 0–1。为什么需要：推断项要能被比较与降权，不能和事实同权。"
+        }
+      }
+    }
+  }
+}
