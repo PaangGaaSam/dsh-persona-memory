@@ -1188,3 +1188,37 @@ cognition: 对象 4 / 关系 1 / 信念 +183（共 183）/ 事实 +21（共 21�
 `turn` 用「第几条用户发言」而不是数组下标：assistant 一条回复可能拆成多个文本块，下标会漂，去重键也会跟着漂。
 
 验收：`node test/run.mjs` → **215 + 12 + 17 + 26**。
+
+## 42. v0.6.2：P2b-2 —— 复盘生成
+
+### 42.1 一条纠正变成「事实 + 复盘」
+
+- **事实**（纯函数，不调模型）：`result: 'rejected'`、`process` 是被否定的那段回答、`feedback` 是用户原话、`magnitude` 按纠正类型给（reject 60 / redo 50 / nudge 50 / revision 30）、`refs` 指回 correction id
+- **复盘**（模型）：`better` / `alternative` / `why` / `applies_when`，缺任何一段整条丢弃并记原因
+
+一次模型调用批量处理最多 10 条；`reflectionMaxPerRun` 默认 5。`reflectionEnabled` **默认 false**——它花钱，要人打开。
+
+### 42.2 一处我改了 agent 的做法
+
+agent 为了让 `better: 'no'`（确实没有更好的解法，`alternative` 为空）能通过 `experience.js` 的硬格式校验，在落盘前把空 alternative 替换成一句「没有更好的解法，维持当时的做法」。
+
+这是**替模型编话**：复盘的全部价值在于「我当时怎么想」，补一句模型没说的话，等于把复盘变成另一种自述。改成让校验自己让步：
+
+```js
+const better = REFLECTION_BETTER.includes(input?.better) ? input.better : 'unsure'
+if (alternative.length === 0 && better !== 'no') throw new Error('拒绝写入复盘：缺少 alternative…')
+```
+
+「没有更好的解法」是合法结论，空着就是空着。
+
+### 42.3 接线与幂等
+
+`reflectionStage` 排在 `cognitionStage` 之后、教训之前；读本轮刚落的 `corrections.jsonl`，挑没复盘过的纠正。模型失败只 warn，不阻断日更。幂等靠「事实的 `refs[].correction` 反查」——第二遍 `+0` 且**不再调模型**。
+
+### 42.4 已知边界
+
+1. 同一条纠正若模型反复答不合格，会每晚重试并占当批名额（没有尝试次数存储），要收敛得等退避机制。
+2. `reflectionEnabled` 不在设置页，只能在 patch row 里写 `reflectionEnabled: true`。
+3. 复盘还没有消费者：注入不读它，方法论也不从它归纳（P2b-3）。
+
+验收：`node test/run.mjs` → **215 + 12 + 17 + 26 + 16**。
