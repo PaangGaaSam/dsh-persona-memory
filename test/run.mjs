@@ -12,6 +12,8 @@ import './cognition.test.mjs'
 import './feedback.test.mjs'
 // P2b-2：复盘生成（纠正 → 事实 + 复盘）的测试单独一个文件，但仍在同一个入口跑。
 import './reflection.test.mjs'
+// P2b-3：复盘 → 方法论与指标闭环（含 method_apply 与 /cognition 计数）。
+import './method.test.mjs'
 import { collectSessions, decodeSessionLog, parseSessionLog, readSessionFile, scanIncremental } from '../lib/collector.js'
 import { composeConfig, EDITABLE_KEYS, loadOverrides, publicConfig, saveOverrides } from '../lib/config.js'
 import { applyMerges, assertNoRewrite, CONSOLIDATE_LIMITS, oppositeStanceConflict, parseMergeGroups, parseUpscaleGroups, planMerge, planUpscale, polarityConflict, profileConflictIds, renderMergeContinuation, stanceOf } from '../lib/consolidate.js'
