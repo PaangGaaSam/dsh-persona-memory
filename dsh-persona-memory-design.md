@@ -1616,7 +1616,7 @@ R3 的目标是「让姿态决定注入读哪些对象」。但宿主没有「�
 | 消息含「删掉/覆盖/强制推送/发布/回滚」 | `irreversibility = 0.8` |
 | 消息含「别人/团队/对外/客户」 | `involvesOthers = 1` |
 | 消息含「不对/错了/为什么/凭什么」 | `challenged = 0.8` |
-| 预算余量 | `timePressure = 1 − 余量` |
+| 预算余量 | **不参与**（0.7.6 起解耦，见 §56） |
 | 疲劳（来自 `current-state.json`） | 直接透传 |
 | 没有相似记忆 | `novelty = 0.7` |
 
@@ -1628,8 +1628,8 @@ R3 的目标是「让姿态决定注入读哪些对象」。但宿主没有「�
 
 | 姿态 | 顺序 | 额度 |
 |---|---|---|
-| 直觉 | persona → profile → lessons | lessons 0.6 |
-| 审慎（默认） | profile → lessons → persona | 全 1.0（与现状完全一致） |
+| 直觉 | persona → profile → lessons | profile ×0.8、lessons ×0.6 |
+| 审慎（默认） | lessons → project → profile → persona | 全 1.0（与接线前逐字节一致） |
 | 探索 | profile → lessons → persona | lessons/persona 0.8 |
 | 防御 | lessons → persona → profile | profile 0.7 |
 
@@ -1673,7 +1673,20 @@ buildSectionText(paths, config, { message, session, turn })
 
 ### 55.4 记录
 
-真实轮次（带 `message`）才写 `cognition/postures.jsonl`，一行一轮，带 `session` / `turn` / 特征 / 读清单 / 理由。写失败只记日志，不影响注入。
+真实轮次（带 `message`）才写 `cognition/postures.jsonl`，带 `session` / `turn` / 特征 / 读清单 / 理由。
+
+- 同一 `(session, turn)` 重试只记一行；`turn` 未知时无法去重（如实记录两次）
+- `postureInjection: false` 时不写；调用方也可传 `record: false` 关掉
+- 写失败只记日志，注入照常
+
+### 55.5 生产接线的真实状态（别读成"已生效"）
+
+`lib/index.js` 的 `systemPrompt.section` 是唯一注入点，它回调里**只能拿到宿主给的 context**。
+0.7.7 起会尽力从 context 取 `message / session / turn`（`firstString` 兜多个字段名），
+取不到就按出厂默认，不编造消息。
+
+**宿主是否每轮重建 system prompt 尚未验证**：如果不是每轮重建，姿态在生产里就不会变。
+所以当前状态是「API 就绪 + 尽力接线」，不是「R3 已在生产生效」。验证方法：跑一轮真实对话，看 `cognition/postures.jsonl` 是否出现新行。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 14 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
 

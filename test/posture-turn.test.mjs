@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DEFAULTS } from '../lib/defaults.js'
 import { recordPosture, readPostures } from '../lib/posture.js'
-import { orderLayersByPosture } from '../lib/inject.js'
+import { isSameTurn, orderLayersByPosture, shouldRecordPosture } from '../lib/inject.js'
 import {
   LAYER_PLANS,
   applyPostureToLayers,
@@ -43,6 +43,15 @@ ok('信号推断：预算塞满不算急事（预算与急迫感解耦），疲�
   assert.ok(urgent.timePressure >= 0.75, '急迫感只由消息语义决定')
 })
 
+ok('否定句与技术名不应改姿态（不急 / 没有问题 / 没有删掉 / 客户端）', () => {
+  for (const message of ['不急，慢慢来', '这个问题没有问题', '没有删掉任何东西', '不要发布', '先别上线', '客户端启动失败', 'i know this already']) {
+    const features = featuresFromSignals({ message })
+    assert.ok(Object.keys(features).length === 0, message + ' 不该产生任何信号，实际 ' + JSON.stringify(features))
+  }
+  // 真信号仍然要认出来
+  assert.ok(featuresFromSignals({ message: '不对，为什么' }).challenged > 0, '「不对」是反抗不是否定句')
+})
+
 ok('姿态选择：急事走直觉，删除类走审慎/防御，被质疑走防御', () => {
   const urgent = planTurnPosture({ message: '赶紧跑一下' })
   assert.strictEqual(urgent.posture, 'intuition')
@@ -63,6 +72,7 @@ ok('层计划：审慎保持现状，其他姿态只调顺序与上限', () => {
   assert.deepStrictEqual(deliberate.order, ['lessons', 'profile', 'persona'], '默认姿态必须保持接线前的顺序')
   assert.deepStrictEqual(deliberate.caps, { profile: 1, lessons: 1, persona: 1 })
   assert.deepStrictEqual(planForPosture('intuition').order[0], 'persona')
+  assert.deepStrictEqual(planForPosture('explore').order, ['profile', 'lessons', 'persona'])
   assert.deepStrictEqual(planForPosture('defense').order[0], 'lessons')
   // 非法姿态回落到审慎，不抛错
   assert.deepStrictEqual(planForPosture('乱写'), deliberate)
@@ -108,6 +118,29 @@ ok('接线：默认姿态保持 教训 → 项目 → 画像 → 人格', () => 
   assert.deepStrictEqual(parts, ['L', 'PJ', 'PR', 'PE'])
 })
 
+ok('接线：探索姿态的顺序也钉住（不能只测三种）', () => {
+  const { parts } = orderLayersByPosture({ lessons: 'L', project: 'PJ', profile: 'PR', persona: 'PE' }, 'explore')
+  assert.deepStrictEqual(parts, ['PR', 'L', 'PJ', 'PE'])
+})
+
+ok('记录开关：关掉姿态注入就不写，面板预览可显式 record:false', () => {
+  const paths = { root: '/tmp/x' }
+  assert.strictEqual(shouldRecordPosture(paths, { message: '删' }, {}), true)
+  assert.strictEqual(shouldRecordPosture(paths, { message: '删' }, { postureInjection: false }), false)
+  assert.strictEqual(shouldRecordPosture(paths, { message: '删', record: false }, {}), false)
+  assert.strictEqual(shouldRecordPosture(paths, {}, {}), false, '没有消息就不是真实轮次')
+  assert.strictEqual(shouldRecordPosture(undefined, { message: '删' }, {}), false)
+})
+
+ok('同轮去重：session+turn 相同视为同一次，turn 未知不去重', () => {
+  const last = { session: 's-1', turn: 7 }
+  assert.strictEqual(isSameTurn(last, { session: 's-1', turn: 7 }), true)
+  assert.strictEqual(isSameTurn(last, { session: 's-1', turn: 8 }), false)
+  assert.strictEqual(isSameTurn(last, { session: 's-2', turn: 7 }), false)
+  assert.strictEqual(isSameTurn(last, { session: 's-1' }), false, 'turn 未知时不能合并')
+  assert.strictEqual(isSameTurn(null, { session: 's-1', turn: 7 }), false)
+})
+
 ok('接线：直觉姿态把人格提到最前，教训被压缩', () => {
   const lessons = '教训。'.repeat(30)
   const { parts } = orderLayersByPosture({ lessons, project: '', profile: '画像', persona: '人格' }, 'intuition')
@@ -118,8 +151,8 @@ ok('接线：直觉姿态把人格提到最前，教训被压缩', () => {
 ok('接线：防御姿态先读教训，画像让位', () => {
   const profile = '画像内容。'.repeat(30)
   const { parts } = orderLayersByPosture({ lessons: 'L', project: '', profile, persona: 'P' }, 'defense')
-  assert.strictEqual(parts[0], 'L')
-  assert.ok(parts[1].length <= profile.length, '画像不该比原样更长')
+  assert.deepStrictEqual(parts, ['L', 'P', parts[2]], '防御：教训 → 人格 → 画像')
+  assert.ok(parts[2].length < profile.length, '画像必须真的变短，而不是"没有变长"')
 })
 
 ok('接线：空层不产生空段落', () => {
