@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "label": "v1",
+  "createdAt": "2026-12-11",
+  "character": {
+    "caution": 0.5,
+    "exploration": 0.5,
+    "speed": 0.5
+  },
+  "derivation": {
+    "shockThreshold": { "base": 0.4, "span": 0.4, "from": "caution" },
+    "reviewFloor": { "base": 3, "span": -2, "min": 1, "from": "caution" },
+    "patienceBase": { "base": 0.3, "span": 0.4, "invert": true, "from": "exploration" },
+    "arousalBase": { "base": 0.2, "span": 0.4, "from": "exploration" },
+    "intuitionShare": { "base": 0.2, "span": 0.6, "from": "speed" },
+    "habitMaintenanceDays": { "base": 15, "span": 30, "from": "caution" }
+  },
+  "weights": {
+    "goal": {
+      "axes": ["character", "interest", "selfKnowledge"],
+      "value": [0.4, 0.4, 0.2]
+    },
+    "meaning": {
+      "axes": ["values", "selfKnowledge", "longExperience"],
+      "value": [0.5, 0.3, 0.2]
+    }
+  },
+  "shock": {
+    "weights": {
+      "sourceTrust": 0.35,
+      "conflict": 0.3,
+      "irreversibility": 0.25,
+      "repetition": 0.1
+    },
+    "repetitionCap": 10
+  },
+  "vec3": {
+    "range": [-1, 1],
+    "domains": {
+      "relation": {
+        "axes": ["trust", "attitude", "importance"],
+        "origin": [0.5, 0.6, 0.6],
+        "label": null
+      },
+      "memory": {
+        "axes": ["confidence", "importance", "freshness"],
+        "origin": [0.5, 0.5, 1.0],
+        "label": null
+      },
+      "state": {
+        "axes": ["valence", "arousal", "patience"],
+        "origin": [0.0, 0.3, 0.7],
+        "label": null
+      },
+      "values": {
+        "axes": ["weight", "stability", "contextRelevance"],
+        "origin": [0.5, 0.5, 0.5],
+        "label": null
+      }
+    }
+  },
+  "thresholds": {
+    "observationToBelief": 3,
+    "interestToHabit": { "strength": 0.6, "repeats": 10 },
+    "habitArchive": 0.2,
+    "habitRevive": 0.5,
+    "habitWobbleDays": { "interest": 30, "designated": 3 },
+    "crisisHealth": 0.35,
+    "methodApplied": 3,
+    "methodPromoteRate": 0.7,
+    "methodRetireRate": 0.5,
+    "quadrantNaming": { "interactions": 10, "cooldownDays": 7 }
+  },
+  "decay": {
+    "emotionHalfLifeMinutes": 90,
+    "factExpiryDays": 180,
+    "interestDays": 30,
+    "rewardToleranceRecoveryPerDay": 0.15
+  },
+  "coldStart": { "days": 7, "events": 200 },
+  "idle": { "enabled": true, "afterHours": 6, "backlogThreshold": 20 },
+  "newSemantics": {
+    "keep": ["redLine", "identity", "defaultsVersion"],
+    "clear": ["memory", "habits", "interests", "relations", "state", "appetites"]
+  }
+}
