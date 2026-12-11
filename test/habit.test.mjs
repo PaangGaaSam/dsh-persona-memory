@@ -121,15 +121,32 @@ ok('习惯：长期不用会衰减并归档，归档强度被记住', () => {
   assert.ok(habits.habits[0].archived_strength !== null)
 })
 
-ok('习惯：归档可拾回，强度从 50% 起算', () => {
+ok('习惯：真实归档后拾回，强度不低于归档线，不会立即再归档', () => {
   const habits = defaultHabits()
-  addHabit(habits, { text: '先记录再说结论', source: 'metacognition', strength: 0.6 })
-  habits.habits[0].status = 'archived'
-  habits.habits[0].archived_strength = 0.4
-  const revived = reviveHabit(habits, habits.habits[0].id)
+  addHabit(habits, { text: '先记录再说结论', source: 'metacognition', strength: 0.3, maintenance_days: 1 })
+  const archived = decayHabits(habits, new Date(Date.now() + 40 * 86400000))
+  assert.strictEqual(archived.length, 1, '长期不用应当归档')
+  const id = habits.habits[0].id
+  const before = habits.habits[0].archived_strength
+  assert.ok(before < 0.2, '自动归档的强度必然低于归档线')
+  const revivedAt = Date.now() + 40 * 86400000
+  const revived = reviveHabit(habits, id, { now: revivedAt })
   assert.strictEqual(revived.ok, true)
-  assert.strictEqual(habits.habits[0].strength, 0.2)
+  assert.ok(habits.habits[0].strength >= 0.2, '拾回后必须高于归档线，否则立刻又归档')
   assert.strictEqual(habits.habits[0].status, 'stable')
+  // 再走一小段衰减，不该立刻回到归档
+  decayHabits(habits, new Date(revivedAt + 86400000))
+  assert.strictEqual(habits.habits[0].status, 'stable')
+})
+
+ok('习惯：只有摇摆中的才能被裁决，稳定态不能直接降格', () => {
+  const habits = defaultHabits()
+  addHabit(habits, { text: '不摇摆就被降格', source: 'metacognition', strength: 0.6 })
+  const rejected = resolveWobble(habits, habits.habits[0].id, 'demote')
+  assert.strictEqual(rejected.ok, false)
+  assert.strictEqual(habits.habits[0].status, 'stable')
+  const notArchived = reviveHabit(habits, habits.habits[0].id)
+  assert.strictEqual(notArchived.ok, false, '不是归档态不能拾回')
 })
 
 ok('习惯：摇摆期里还使用就先维持，不复位成没被质疑过', () => {

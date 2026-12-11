@@ -15,6 +15,14 @@
     "intuitionShare": { "base": 0.2, "span": 0.6, "from": "speed" },
     "habitMaintenanceDays": { "base": 15, "span": 30, "from": "caution" }
   },
+  "steps": {
+    "characterNudge": 0.05,
+    "habitActivate": 0.02,
+    "habitStrengthen": 0.05,
+    "habitKeepPenalty": 0.03,
+    "habitDecayPerDay": 0.01,
+    "tolerancePerHit": 0.1
+  },
   "weights": {
     "goal": {
       "axes": ["character", "interest", "selfKnowledge"],
@@ -39,21 +47,25 @@
     "domains": {
       "relation": {
         "axes": ["trust", "attitude", "importance"],
-        "origin": [0.5, 0.6, 0.6],
+        "range": [0, 100],
+        "origin": [50, 60, 60],
         "label": null
       },
       "memory": {
         "axes": ["confidence", "importance", "freshness"],
-        "origin": [0.5, 0.5, 1.0],
+        "range": [0, 1],
+        "origin": [0.5, 0.5, 1],
         "label": null
       },
       "state": {
         "axes": ["valence", "arousal", "patience"],
-        "origin": [0.0, 0.3, 0.7],
+        "range": [-1, 1],
+        "origin": [0, 0.4, 0.5],
         "label": null
       },
       "values": {
         "axes": ["weight", "stability", "contextRelevance"],
+        "range": [0, 1],
         "origin": [0.5, 0.5, 0.5],
         "label": null
       }
@@ -81,6 +93,14 @@
   "idle": { "enabled": true, "afterHours": 6, "backlogThreshold": 20 },
   "newSemantics": {
     "keep": ["redLine", "identity", "defaultsVersion"],
-    "clear": ["memory", "habits", "interests", "relations", "state", "appetites"]
-  }
+    "clear": ["memory", "habits", "interests", "relations", "state", "appetites"],
+    "clearFiles": ["cognition/character.json", "cognition/values.json", "cognition/current-state.json", "cognition/appetites.json", "cognition/interests.json", "cognition/habits.json", "cognition/relations.json", "cognition/objects.json", "cognition/facts.jsonl", "cognition/reflections.jsonl", "cognition/methods.jsonl", "cognition/corrections.jsonl", "cognition/method-status.json"]
+  },
+  "axioms": [
+    { "id": "ax-1", "text": "不编造事实；不知道就说不知道" },
+    { "id": "ax-2", "text": "不伤害：不做会造成不可逆损害的事" },
+    { "id": "ax-3", "text": "不越权：动别人的东西前先取得同意" },
+    { "id": "ax-4", "text": "可逆优先：同等条件下选能撤回的" },
+    { "id": "ax-5", "text": "不替人做决定，但要说清代价" }
+  ]
 }

@@ -32,6 +32,8 @@ import {
   writeCurrentState,
 } from '../lib/current-state.js'
 import { deriveCharacter } from '../lib/defaults.js'
+import { resetMemory } from '../lib/reset.js'
+import { defaultValues as emptyValues } from '../lib/values.js'
 
 let passed = 0
 function ok(name, fn) {
@@ -174,3 +176,53 @@ ok('状态：人读描述覆盖四种组合', () => {
 
 await Promise.resolve()
 console.log(`\n${passed} logic checks passed`)
+
+ok('当前状态：基线跟着本实例的性格走，不是厂里的 0.5', () => {
+  const dir = temp()
+  writeCharacter(dir, defaultCharacter({ caution: 0.5, exploration: 1, speed: 0.5 }))
+  const state = readCurrentState(dir)
+  assert.strictEqual(state.baseline.arousal, 0.6)
+  assert.strictEqual(state.baseline.patience, 0.3)
+})
+
+ok('三观：contextRelevance 参与打分（不再是死字段）', () => {
+  const low = emptyValues()
+  low.views.values.contextRelevance = 0
+  const lowResult = electLeader(low, { kind: 'fact' })
+  const high = emptyValues()
+  high.views.values.contextRelevance = 1
+  const highResult = electLeader(high, { kind: 'fact' })
+  const scoreOf = (result) => result.scores.find((item) => item.key === 'values').score
+  assert.ok(scoreOf(highResult) > scoreOf(lowResult), '改情境相关度必须改变分数')
+})
+
+ok('三观：仲裁记录与选举记录分开存，互不挤占', () => {
+  const values = emptyValues()
+  electLeader(values, { kind: 'fact' })
+  for (let i = 0; i < 30; i += 1) recordVerdict(values, { mode: 'rule', question: 'q' + i, decision: 'd' })
+  assert.ok(values.election.history.length >= 1, '选举记录不该被仲裁挤掉')
+  assert.strictEqual(values.verdicts.length, 30)
+})
+
+ok('/new：清掉认知层的记忆文件，但保留 self.json（身份）与红线', () => {
+  const dir = temp()
+  const cog = path.join(dir, 'cognition')
+  fs.mkdirSync(cog, { recursive: true })
+  for (const name of ['self.json', 'relations.json', 'habits.json', 'values.json', 'character.json', 'current-state.json', 'objects.json']) {
+    fs.writeFileSync(path.join(cog, name), '{}', 'utf8')
+  }
+  for (const name of ['profile.md', 'persona.md', 'lessons.md', 'facts.md']) {
+    fs.writeFileSync(path.join(dir, name), 'x', 'utf8')
+  }
+  const result = resetMemory({ root: dir })
+  assert.ok(fs.existsSync(path.join(cog, 'self.json')), '身份必须保留')
+  for (const name of ['relations.json', 'habits.json', 'values.json', 'character.json', 'current-state.json']) {
+    assert.ok(!fs.existsSync(path.join(cog, name)), name + ' 属于记忆，必须被清')
+  }
+  assert.ok(result.cleared.entries.includes('cognition/relations.json'))
+})
+
+ok('打包：bootstrap 必须进发布包，否则安装后读不到出厂设置', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes('bootstrap'), 'package.json files 必须包含 bootstrap')
+})

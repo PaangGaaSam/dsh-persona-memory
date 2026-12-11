@@ -1,6 +1,6 @@
 {
   "name": "dsh-persona-memory",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "description": "Daily cross-workspace session digest that grows a user profile, a companion personality and an append-only lessons list, then injects all three into every prompt.",
   "type": "module",
   "main": "lib/index.js",
@@ -11,7 +11,8 @@
   },
   "files": [
     "lib",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "bootstrap"
   ],
   "repository": {
     "type": "git",

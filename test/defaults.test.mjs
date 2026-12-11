@@ -67,11 +67,17 @@ ok('越界的种子值被夹紧，不会让程序崩', () => {
 })
 
 ok('vec3 归一化：原点映射到 0，边界映射到 ±1', () => {
-  assert.strictEqual(normalizeAxis(60, 0.6), 0)
-  assert.strictEqual(normalizeAxis(100, 0.6), 1)
-  assert.strictEqual(normalizeAxis(0, 0.6), -1)
-  assert.strictEqual(normalizeAxis(50, 0.5), 0)
-  assert.strictEqual(normalizeAxis(0.5, 0.5), 0, '0..1 的数据与 0..100 同等对待')
+  // 量纲由 range 显式给出，不靠数值大小猜（复检抓到的坑）
+  assert.strictEqual(normalizeAxis(60, 60, [0, 100]), 0)
+  assert.strictEqual(normalizeAxis(100, 60, [0, 100]), 1)
+  assert.strictEqual(normalizeAxis(0, 60, [0, 100]), -1)
+  assert.strictEqual(normalizeAxis(50, 50, [0, 100]), 0)
+  assert.strictEqual(normalizeAxis(0.5, 0.5, [0, 1]), 0)
+  // 0..100 里的 1 是"几乎不信任"，不能算成满分
+  const almostZero = vec3Of({ trust: 1, attitude: 60, importance: 60 }, 'relation')
+  assert.ok(almostZero.scores[0] < -0.9, 'trust=1 必须接近 -1')
+  const tiny = vec3Of({ trust: 2, attitude: 60, importance: 60 }, 'relation')
+  assert.ok(tiny.scores[0] > almostZero.scores[0], 'trust 1→2 必须单调')
 })
 
 ok('vec3 组装：符号是行为策略的唯一输入，名字恒为空', () => {
@@ -93,6 +99,11 @@ ok('行为策略：信任高则复查少，态度好则投入多，态度差且�
   const trivial = policyOf(vec3Of({ trust: 90, attitude: 10, importance: 50 }, 'relation'))
   assert.ok(trivial.exit < enemy.exit, '不重要的人不值得走退出流程')
   assert.ok(trivial.invest < ally.invest)
+  // 重要度是有符号的：不重要 < 中等 < 重要
+  const low = policyOf(vec3Of({ trust: 60, attitude: 60, importance: 0 }, 'relation')).review
+  const mid = policyOf(vec3Of({ trust: 60, attitude: 60, importance: 60 }, 'relation')).review
+  const high = policyOf(vec3Of({ trust: 60, attitude: 60, importance: 100 }, 'relation')).review
+  assert.ok(low < mid && mid < high, '重要度不能取绝对值')
 })
 
 ok('策略不认名字：只有符号变了，策略才变', () => {

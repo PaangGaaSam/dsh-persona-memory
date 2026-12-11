@@ -1349,3 +1349,43 @@ agent 那版拿「文件里的 `status`」当变化判据，但 `status` 是写�
 新增 `relationVector()` / `relationPolicy()`，与 §28 的策略口径一致：只认符号与分数，不认名字。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 13 logic + 13 habit + 26 feedback + 19 method + 16 reflection**。
+
+## 47. v0.6.7：R1 复检与修复
+
+### 47.1 复检发现的问题（按严重程度）
+
+| 级别 | 问题 | 处理 |
+|---|---|---|
+| BLOCKER | `package.json files` 不含 `bootstrap/`，打包安装后入口 ENOENT | 已加 `bootstrap` |
+| BLOCKER | `normalizeAxis` 用 `>1` 猜量纲：0..100 里的 `trust=1` 被算成满信任，1→2 还翻转 | 改为显式 `range`，按到边界的距离缩放 |
+| BLOCKER | `/new` 不读 `newSemantics`：identity 被删、`cognition/*` 反被保留 | reset 按 `clearFiles` 清认知层，保留 `self.json` |
+| MAJOR | 拾回 50% 后低于归档线，下一次衰减立刻又归档 | 拾回下限改为 `habitArchive + 0.05` |
+| MAJOR | `resolveWobble` 不校验状态，稳定态可直接降格 | 只允许 `wobbling` 被裁决；keep 时清空 `archived_strength` |
+| MAJOR | 新习惯 `maintenance_days` 取派生表的 base 而非派生值 | 接受 `options.derived`，由调用方传性格派生值 |
+| MAJOR | `policyOf` 用 `abs(importance)`，不重要与最重要同权 | 改为有符号 `(importance + 1) / 2` |
+| MAJOR | `validateDefaults` 生产路径从不调用 | 插件 `apply()` 里调用，逐条 warn |
+| MAJOR | `readCurrentState` 不读本实例性格，基线永远是厂种子 | 改为 `readCharacter(dataDir)` |
+| MAJOR | `contextRelevance` 是死字段 | 纳入选举打分：`(view.contextRelevance + 情境匹配) / 2` |
+| MAJOR | 选举记录与仲裁记录共用一个 20 条缓冲，会被挤掉 | 拆成 `election.history` 与 `verdicts`（各 20 / 50） |
+| MINOR | 步长、敏感度等出厂值写死在代码 | 新增 `defaults.steps` 并读取；其余排后 |
+
+### 47.2 新增的回归测试
+
+- 打包：`package.json files` 必须含 `bootstrap`
+- 量纲：`trust=1` 接近 −1、`trust 1→2` 单调
+- 重要度：不重要 < 中等 < 重要（不许同权）
+- `/new`：认知层记忆文件被清、`self.json` 保留
+- 基线：探索=1 的实例 `arousal 0.6 / patience 0.3`
+- 三观：改 `contextRelevance` 必须改变分数；仲裁不挤掉选举记录
+- 习惯：真实 `decay` 归档后再 `revive`，拾回不低于归档线且不会立刻再归档；非摇摆态不能裁决、非归档态不能拾回
+
+### 47.3 尚未处理的（已知，排进 R2 前后）
+
+1. **五个模块尚未接进生产路径**：`character / values / current-state / appetites / habits` 目前只有库与测试，R1 是纯函数层，R2 接线时才生成真实文件
+2. `schemas/relations.schema.json` 与代码已脱节（缺 `agent/thing`、无 `trust`）
+3. 读文件损坏时静默回默认，没有 `onCorrupt` 回调
+4. `util.js` 原子写临时名用 `pid + Date.now()`，同毫秒并发会撞名
+5. 奖惩 `valence: 0` 被存成 +1；恢复用一次线性而非逐日乘法
+6. 选举「首任观察」按每个 leader 的第一任期算，情境交替时会永久观察
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 13 logic + 14 habit + 26 feedback + 19 method + 16 reflection**（exit 0）。
