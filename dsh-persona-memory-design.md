@@ -1293,3 +1293,31 @@ agent 那版拿「文件里的 `status`」当变化判据，但 `status` 是写�
 `newSemantics.keep` 必须包含 `redLine` 与 `identity`，`validateDefaults` 会拒收缺这两项的配置——防止以后有人手改出厂设置时把身份也清掉。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 26 feedback + 19 method + 16 reflection**。
+
+## 45. v0.6.5：R1b/c/d —— 性格、三观、当前状态
+
+### 45.1 三个对象
+
+| 模块 | 文件 | 存什么 |
+|---|---|---|
+| `lib/character.js` | `cognition/character.json` | 三个参数 + 派生值 + `trait` 列表 + 一句派生描述 |
+| `lib/values.js` | `cognition/values.json` | 五条公理 + 三观三视图（vec3）+ 选举记录 |
+| `lib/current-state.js` | `cognition/current-state.json` | valence / arousal / patience / fatigue + 基线 + drivers |
+
+文件名用 `current-state.json`：仓库里 `lib/state.js` 管的是插件运行状态，两者不是一回事。
+
+### 45.2 三条硬规则（都写进测试）
+
+1. **性格参数一次最多动 0.05**：慢变量不许被一次事件改掉；真正的跳变走冲击。
+2. **三观首任 leader 只观察**：第一次选出来记录「如果由它裁决会怎么判」，第二次起才真裁。
+3. **连任到上限强制换人**：同一条连续当 leader 达 `termMax`（3）次就换下一个——「一条永远赢」是病态的起点。
+
+### 45.3 状态初值由性格派生
+
+好奇心重的人，出厂时 arousal 更高、patience 更低。写死初值会让所有实例出厂一个样，那就没有"性格"可言。
+
+### 45.4 只做静止版
+
+状态动力学（随机游走、半衰期）仍是 §17 待办；这批只打通写入路径：给增量、夹紧、记 driver，`/new` 时回到基线。
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 13 logic + 26 feedback + 19 method + 16 reflection**。
