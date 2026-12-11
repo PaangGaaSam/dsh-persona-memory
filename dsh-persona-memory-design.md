@@ -2049,3 +2049,40 @@ git revert <本次提交>
 验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 6 wiring + 26 feedback + 20 method + 16 reflection**，exit 0。
 
 > 注：总数从 215 降到 202 是因为退役了 13 条 `cognize:` 测试，不是功能减少。
+
+## 68. v0.9.1：R7 自发环节（保守版）
+
+### 68.1 一句话
+
+**没有输入时也在运转，但只做确定性整理**：习惯按维持时长衰减归档、奖惩耐受按天恢复、记一条 `idle.jsonl`。不调模型、不发消息、不唤醒 agent。
+
+### 68.2 为什么只做维护那一半
+
+设计 §27 把自发分成两类：
+
+| 类型 | 内容 | 这版做不做 |
+|---|---|---|
+| 自主的（兴趣驱动） | 琢磨自己在意的问题、提出议题 | ❌ 需要模型判断，风险最高，留到下一版 |
+| 维护的（像打扫） | 整理记忆、衰减、恢复 | ✅ 确定性操作，先走通 |
+
+### 68.3 触发条件（三个都满足）
+
+1. `idleEnabled` 打开（默认 true）
+2. 距离**最近一次有人活动**超过 `idle.afterHours`（默认 6 小时）——活动时间取记忆文件的最大 mtime
+3. 距离上次整理超过 `idle.cooldownHours`（默认 6 小时）——防止插件反复重载时每次都整理
+
+### 68.4 接在哪
+
+插件 `apply()` 加载时判断一次，到期就跑。**不启动计时器**：计时器会在没人说话时自己动，那是自主环节的范畴，这版不碰。
+
+### 68.5 面板
+
+`/cognition` 多一个 `idle` 字段：`{lastIdleAt, last}`，面板可显示「上次整理是什么时候、做了几件事」。
+
+### 68.6 诚实边界
+
+- 只做维护，不做「琢磨」——后者要模型，等下一版
+- 触发依赖插件加载，不是后台常驻：插件不重载就不会跑
+- 测试 8 条，覆盖空闲判定、冷却、开关、习惯归档、耐受恢复、空目录
+
+验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 6 wiring + 8 idle + 26 feedback + 20 method + 16 reflection**，exit 0。

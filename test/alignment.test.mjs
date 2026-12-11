@@ -29,7 +29,6 @@ const root = path.join(here, '..')
 const PENDING = new Map([
   ['shock', '冲击评分：设计已定，等复盘攒够事件再做'],
   ['coldStart', '冷启动：等 R3 接线后才按天/事件数判定'],
-  ['idle', '自发环节：等 R6 排期，目前只有配置'],
   ['weights', '目标/意义权重：两个对象还没实现，权重表先存着'],
 ])
 
