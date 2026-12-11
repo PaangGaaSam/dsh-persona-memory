@@ -22,6 +22,15 @@ function ok(name, fn) {
   console.log(`ok - wiring: ${name}`)
 }
 
+ok('生产代码不引用 legacy 目录，测试也不导旧工具', () => {
+  for (const file of fs.readdirSync(path.join(here, '..', 'lib')).filter((name) => name.endsWith('.js'))) {
+    const text = fs.readFileSync(path.join(here, '..', 'lib', file), 'utf8')
+    assert.ok(!/from '.*legacy\//.test(text), file + ' 不该引用 legacy')
+  }
+  const runner = fs.readFileSync(path.join(here, 'run.mjs'), 'utf8')
+  assert.ok(!/cognize\.js/.test(runner), 'run.mjs 不该再导入已下线的 cognize')
+})
+
 ok('每个斜杠命令都有 handler，不能漏注册', () => {
   for (const command of SLASH_COMMANDS) {
     const pattern = new RegExp(`\\b${command.name}:\\s*\\(invocation\\)`)

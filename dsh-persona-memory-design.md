@@ -2019,3 +2019,33 @@ R4 复检结论是「能收口，最小必修集为空」，但建议在标签�
 新增测试：`/cognition` 的红线必须来自文件、`budget=0` 时 `disabled:true` 且 `truncated:false`。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 5 wiring + 26 feedback + 20 method + 16 reflection**，exit 0。
+
+## 67. v0.9.0：R6 下线旧路径（留一版回滚）
+
+### 67.1 下线的三样
+
+| 项 | 原用途 | 为什么现在下线 |
+|---|---|---|
+| `lib/legacy/cognize.js` | P0 的只读拆分报告（把画像/教训/自述按四对象归类，出报告） | 已被 `lib/migrate.js` 的旁挂标签取代；它是验证工具，不是生产路径 |
+| 4 个无消费者的导出 | `NEGATION_MARKERS`、`FACTS_HEADING`、`triggerMatchScore`、`PROJECTS_FILENAME` | 全仓只有定义处一处引用，属死代码 |
+| 13 条 `cognize:` 测试 | 验证拆分报告 | 工具已下线，测试随之退役 |
+
+**没有下线的东西**：`profile.md` / `persona.md` / `lessons.md` 仍是注入来源，也仍是给人读的文档。它们不是「旧路径」，是记忆的正文。
+
+### 67.2 回滚方式
+
+`lib/legacy/cognize.js` 保留源码（导入路径已修正、文件头写明已下线），需要对照或回滚时：
+
+```
+git revert <本次提交>
+```
+
+或者直接把 `lib/legacy/cognize.js` 移回 `lib/` 并恢复测试导入——源码没删，只是不再被引用。
+
+### 67.3 守卫
+
+`test/wiring.test.mjs` 新增：任何 `lib/*.js` 不得 `import ... from '.../legacy/'`；`test/run.mjs` 不得再导入 `cognize.js`。防止有人顺手把旧工具接回生产。
+
+验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 6 wiring + 26 feedback + 20 method + 16 reflection**，exit 0。
+
+> 注：总数从 215 降到 202 是因为退役了 13 条 `cognize:` 测试，不是功能减少。
