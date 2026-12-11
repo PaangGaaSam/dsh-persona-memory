@@ -7,6 +7,7 @@ import { recordPosture, readPostures } from '../lib/posture.js'
 import { isSameTurn, orderLayersByPosture, shouldRecordPosture } from '../lib/inject.js'
 import {
   applyPostureToLayers,
+  extractLastUserText,
   featuresFromSignals,
   planForPosture,
   planTurnPosture,
@@ -20,6 +21,14 @@ function ok(name, fn) {
 }
 
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-turn-'))
+
+ok('从 pre-step 决策取最后一条用户消息（取不到就返回 undefined）', () => {
+  assert.strictEqual(extractLastUserText({ messages: [{ role: 'user', text: '第一句' }, { role: 'assistant', text: '回' }, { role: 'user', text: '赶紧删掉' }] }), '赶紧删掉')
+  assert.strictEqual(extractLastUserText({ messages: [{ role: 'assistant', text: '只有助手' }] }), undefined)
+  assert.strictEqual(extractLastUserText({ messages: [{ role: 'user', content: [{ type: 'text', text: '分段消息' }] }] }), '分段消息')
+  assert.strictEqual(extractLastUserText({}), undefined)
+  assert.strictEqual(extractLastUserText(undefined), undefined)
+})
 
 ok('信号推断：急事与不可逆动作会被识别出来', () => {
   const urgent = featuresFromSignals({ message: '赶紧帮我删掉这个文件' })

@@ -1733,3 +1733,65 @@ buildSectionText(paths, config, { message, session, turn })
 | 探索姿态不可达 | 装配时按「记忆里有没有相关内容」给 `hasMemoryMatch`；记忆为空 → novelty 0.7 → 探索可达。这是近似信号，文档写明 |
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 18 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 58. 装配时序与一轮滞后（最高优先级待办的一部分）
+
+### 58.1 事实
+
+DSH 的每步顺序是固定的：
+
+```
+assemble(context) → agent/pre-step → 模型请求
+```
+
+`assemble` 在 `agent/pre-step` 之前，且 `context` 里只有 `modelSelection` / `toolSet`。
+
+### 58.2 后果
+
+在 `agent/pre-step` 抓到的本轮消息，最早只能在**下一次**装配时使用：
+
+- 一回合只有一步 → 影响**下一回合**
+- 一回合有多个步骤 → 影响下一步
+
+### 58.3 当前做法（方案 1）
+
+接受一轮滞后：`agent/pre-step` 里把最后一条用户消息记到该 agent 的内存变量，
+装配时用它选姿态。局限写在这里，不假装实时。
+
+### 58.4 要和预算问题一起处理的点
+
+1. 一轮滞后的观感：如果用户说「删掉」而这一轮姿态没变，别让人以为系统坏了——面板/日志要能看出「这条姿态依据的是上一轮消息」
+2. 与预算同属「注入装配」这条链：预算决定**放多少**，姿态决定**放什么顺序**，两者的观测指标应一起设计（`used / budget / 被截条数 / 姿态与依据`）
+3. 若将来找到装配前能拿到消息的钩子，这套滞后逻辑要能整体撤掉，不留兼容包袱
+
+## 59. v0.7.9：消息驱动接线（接受一轮滞后）
+
+### 59.1 接法
+
+```js
+ctx.on('agent/created', ({ agent }) => {
+  agent.ctx.effect(() => {
+    const off = agent.ctx.on('agent/pre-step', (decision, next) => {
+      lastUserByAgent.set(agent.id, extractLastUserText(decision))  // 抓本轮消息
+      return next()                                                  // 不干预决策
+    })
+    return () => { off?.(); lastUserByAgent.delete(agent.id) }
+  })
+})
+```
+
+系统提示段在装配时读取 `lastUserByAgent` 里**最近一条**消息来选姿态。
+
+### 59.2 三条纪律
+
+1. **不干预决策**：`agent/pre-step` 是 waterfall，handler 必须 `next()`，只做记录
+2. **抓不到就不抓**：`extractLastUserText` 对未知消息形状返回 `undefined`，不猜
+3. **失败不阻断**：取消息抛错被 `try/catch` 吞掉，只记不拦
+
+### 59.3 已知限制（写清）
+
+- **一轮滞后**：消息在 `agent/pre-step` 才可见，而装配在它之前（§58.1）
+- 全局段不知道 agent 身份，所以用「最近一条」兜底；多 agent 并发时可能取错
+- 首轮没有上一条消息 → 按出厂默认姿态（审慎）
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 19 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
