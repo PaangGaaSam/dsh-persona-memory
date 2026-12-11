@@ -1,0 +1,61 @@
+import assert from 'node:assert'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { SLASH_COMMANDS, runSlash } from '../lib/slash.js'
+import { pickTurnMessage } from '../lib/posture-turn.js'
+
+/**
+ * 接线级检查：读 `lib/index.js` 的源码，断言关键接线仍然存在。
+ *
+ * 为什么要做这种"读源码"的测试：`lib/index.js` 依赖宿主包，测试环境 import 不进来，
+ * 而上一轮的回归恰好就发生在接线处（消费端把字符串换成了对象），
+ * e2e 只测 helper 抓不到。这组断言不优雅，但它能红。
+ */
+const here = path.dirname(fileURLToPath(import.meta.url))
+const source = fs.readFileSync(path.join(here, '..', 'lib', 'index.js'), 'utf8')
+
+let passed = 0
+function ok(name, fn) {
+  fn()
+  passed += 1
+  console.log(`ok - wiring: ${name}`)
+}
+
+ok('每个斜杠命令都有 handler，不能漏注册', () => {
+  for (const command of SLASH_COMMANDS) {
+    const pattern = new RegExp(`\\b${command.name}:\\s*\\(invocation\\)`)
+    assert.ok(pattern.test(source), `命令 /${command.name} 没有在 handlers 里注册`)
+  }
+})
+
+ok('姿态消息查找走 pickTurnMessage 且带 agent id（不能退回 pop）', () => {
+  assert.ok(
+    /pickTurnMessage\(lastUserByAgent,\s*context\?\.agent\?\.id\)/.test(source),
+    '接线必须用 pickTurnMessage + context.agent.id；退回 values().pop() 会让 message 变成对象',
+  )
+  assert.ok(!/\[\.\.\.lastUserByAgent\.values\(\)\]\.pop\(\)/.test(source), '不允许再出现 pop() 取消息')
+})
+
+ok('agent/pre-step 记录的 value 是 {text, at}，与消费端一致', () => {
+  assert.ok(/lastUserByAgent\.set\(agent\.id,\s*\{ text, at: Date\.now\(\) \}\)/.test(source))
+  const message = pickTurnMessage(new Map([['a', { text: '要说的话', at: 1 }]]), 'a')
+  assert.strictEqual(typeof message, 'string', 'pickTurnMessage 必须返回字符串')
+})
+
+ok('/migrate 的返回值是宿主允许的 success/error，不是自定义 kind', () => {
+  const dir = fs.mkdtempSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '.tmp-migrate-'))
+  try {
+    const preview = runSlash({ root: dir }, 'migrate', '', {})
+    assert.strictEqual(preview.kind, 'success')
+    const applied = runSlash({ root: dir }, 'migrate', 'apply', {})
+    assert.strictEqual(applied.kind, 'success')
+    const bad = runSlash({ root: dir }, 'migrate', 'foo', {})
+    assert.strictEqual(bad.kind, 'error', '未知参数要报错，不能静默按预览')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await Promise.resolve()
+console.log(`\n${passed} wiring checks passed`)

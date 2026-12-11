@@ -80,6 +80,35 @@ ok('教训分类：铁律默认算方法论，带翻车原因算复盘', () => {
   assert.strictEqual(classifyLesson({ kind: 'rule', text: '先查证据再下结论。' }), 'method')
   assert.strictEqual(classifyLesson({ kind: 'exp', text: '因为没查日志，翻车了一次。' }), 'reflection')
   assert.strictEqual(classifyLesson({ kind: 'exp', text: '这句话既没有原因也没有做法。' }), null)
+  // 规范句里的"不该"不是因果，不能把铁律判成复盘
+  assert.strictEqual(classifyLesson({ kind: 'rule', text: '不该在周五发布。' }), 'method')
+  assert.strictEqual(classifyLesson({ kind: 'rule', text: '没有确认前不该删除数据。' }), 'method')
+})
+
+ok('单字对象名也能命中（只有别名有长度门槛）', () => {
+  const dir = temp()
+  fs.mkdirSync(path.join(dir, 'cognition'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), JSON.stringify({ version: 1, objects: [{ id: 'obj-x', name: '短' }] }))
+  fs.writeFileSync(path.join(dir, 'profile.md'), ['---','version: 1','updatedAt: 2026-11-10T00:00:00.000Z','title: p','---','','## 沟通习惯','- [pref-1] [置信度 0.80] [最后验证 2026-11-10] 短回复更合适。',''].join('\n'))
+  const plan = planProfileTags(dir).plan
+  assert.deepStrictEqual(plan.find((row) => row.id === 'pref-1')?.objects, ['obj-x'])
+})
+
+ok('已作废条目不打标签', () => {
+  const dir = temp()
+  fs.mkdirSync(path.join(dir, 'cognition'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), JSON.stringify({ version: 1, objects: [{ id: 'obj-user', name: '用户' }] }))
+  fs.writeFileSync(path.join(dir, 'profile.md'), [
+    '---','version: 1','updatedAt: 2026-11-10T00:00:00.000Z','title: p','---','',
+    '## 沟通习惯',
+    '- [pref-1] [置信度 0.80] [最后验证 2026-11-10] 用户喜欢先给结论。',
+    '',
+    '## 已作废',
+    '- [pref-9] [置信度 0.80] [最后验证 2026-11-10] 用户说要先铺垫。',
+    '',
+  ].join('\n'))
+  const plan = planProfileTags(dir).plan
+  assert.strictEqual(plan.some((row) => row.id === 'pref-9'), false, '作废条目不该被标')
 })
 
 ok('教训标签：落盘幂等，未知类型不写', () => {

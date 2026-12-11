@@ -1919,3 +1919,40 @@ ctx.on('agent/created', ({ agent }) => {
 - `postureInjection` 从项目预算注释下挪到布尔项旁边
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 7 migrate + 6 e2e + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 63. v0.8.3：第八轮复检修复
+
+### 63.1 R4 的两个 BLOCKER：`/migrate` 根本没注册
+
+**① handler 缺失**：`handlers` 里只有 `new/backup/reload`，循环里 `handlers['migrate']` 是 `undefined`，
+宿主校验 `handler must be a function` 直接拒绝注册。命令面板里根本没有 `/migrate`。
+
+**② 返回值类型不合法**：`runMigrate` 返回 `kind: 'report'`，而宿主 `CommandResult` 只接受 `success` / `error`，
+即使注册成功也会在结果校验时失败。
+
+修法：补 handler；返回值改 `success`，未知参数返回 `error`（`/migrate foo` 不再静默按预览处理）。
+
+### 63.2 接线级回归防护
+
+上一轮的回归发生在**接线处**（`index.js` 消费端），而 e2e 只测 helper，抓不到。
+**实测确认**：把接线改回 `values().pop()` 后，6 条 e2e 仍全绿。
+
+新增 `test/wiring.test.mjs`（4 条，读 `lib/index.js` 源码断言）：
+
+- 每个斜杠命令都必须有 handler（漏注册会红）
+- 消息查找必须是 `pickTurnMessage(lastUserByAgent, context?.agent?.id)`
+- 不允许出现 `[...lastUserByAgent.values()].pop()`
+- `/migrate` 返回值必须是 `success`/`error`
+
+这组测试不优雅，但**按上一轮的真实回归位置改回旧代码后，它确实会红**（已实测）。
+
+### 63.3 R4 的其余修复
+
+| 问题 | 修法 |
+|---|---|
+| 「不该在周五发布」被判成复盘 | `不该` 从因果词表移除（规范句不是原因） |
+| 已作废条目仍被打标签 | 改用 `PROFILE_ARCHIVE.key` 比较（原来的 `find(...)?.key` 恒为 undefined，是死代码） |
+| 单字对象名永不命中 | 名字不做长度门槛，只有别名要求 ≥2 |
+| 探索姿态不可达 | `hasMemoryMatch` 去掉 `persona.chars`：人格是"我是谁"，不是"对这件事的经历" |
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 9 migrate + 6 e2e + 4 wiring + 26 feedback + 19 method + 16 reflection**，exit 0。
