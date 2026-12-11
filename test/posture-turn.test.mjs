@@ -35,10 +35,12 @@ ok('信号推断：推不出来的特征不编造', () => {
   assert.deepStrictEqual(quiet, {}, '没有信号就是空对象，不是一堆 0.3')
 })
 
-ok('信号推断：预算余量转成时间压力，疲劳直接透传', () => {
-  const tight = featuresFromSignals({ message: '', budgetRatio: 0.2, fatigue: 0.4 })
-  assert.ok(Math.abs(tight.timePressure - 0.8) < 0.001)
+ok('信号推断：预算塞满不算急事（预算与急迫感解耦），疲劳直接透传', () => {
+  const tight = featuresFromSignals({ message: '', budgetRatio: 0.05, fatigue: 0.4 })
+  assert.strictEqual(tight.timePressure, undefined, '上下文塞满是常态，不能当成"急"')
   assert.strictEqual(tight.fatigue, 0.4)
+  const urgent = featuresFromSignals({ message: '赶紧修一下' })
+  assert.ok(urgent.timePressure >= 0.75, '急迫感只由消息语义决定')
 })
 
 ok('姿态选择：急事走直觉，删除类走审慎/防御，被质疑走防御', () => {
