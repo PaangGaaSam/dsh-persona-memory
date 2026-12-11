@@ -123,6 +123,14 @@ ok('校验能抓出结构问题并给中文原因', () => {
   assert.ok(errors.some((line) => line.includes('weights.goal')))
   assert.ok(errors.some((line) => line.includes('shock.weights')))
   assert.ok(errors.some((line) => line.includes('identity')))
+  const badPosture = JSON.parse(JSON.stringify(DEFAULTS))
+  badPosture.posture.default = 'nonsense'
+  badPosture.posture.weights.intuition = { notAFeature: 99 }
+  badPosture.posture.reads = {}
+  const postureErrors = validateDefaults(badPosture)
+  assert.ok(postureErrors.some((line) => line.includes('posture.default')))
+  assert.ok(postureErrors.some((line) => line.includes('不是已声明的特征')))
+  assert.ok(postureErrors.some((line) => line.includes('posture.reads')))
 })
 
 ok('/new 语义写死在出厂设置里：留红线与身份', () => {

@@ -134,8 +134,8 @@ ok('习惯：真实归档后拾回，强度不低于归档线，不会立即再�
   assert.strictEqual(revived.ok, true)
   assert.ok(habits.habits[0].strength >= 0.2, '拾回后必须高于归档线，否则立刻又归档')
   assert.strictEqual(habits.habits[0].status, 'stable')
-  // 再走一小段衰减，不该立刻回到归档
-  decayHabits(habits, new Date(revivedAt + 86400000))
+  // 再走几天衰减（必须跨过 maintenance_days 才真的执行衰减），不该立刻回到归档
+  decayHabits(habits, new Date(revivedAt + 4 * 86400000))
   assert.strictEqual(habits.habits[0].status, 'stable')
 })
 
@@ -172,6 +172,15 @@ ok('习惯：摇摆结束的降格去向按来源不同', () => {
   startWobble(designated, designated.habits[0].id, 'x')
   const designatedResult = resolveWobble(designated, designated.habits[0].id, 'demote')
   assert.strictEqual(designatedResult.to, 'archived', '指定的直接归档')
+})
+
+ok('习惯：维持时长默认吃性格派生值，不是派生表的 base', () => {
+  const habits = defaultHabits()
+  const created = addHabit(habits, { text: '先查证据', source: 'character' }, { derived: { habitMaintenanceDays: 45 } })
+  assert.strictEqual(created.habit.maintenance_days, 45)
+  const plain = defaultHabits()
+  addHabit(plain, { text: '默认值', source: 'character' })
+  assert.strictEqual(plain.habits[0].maintenance_days, 15, '没给派生值时回落到 base')
 })
 
 ok('习惯：写盘幂等，描述可读', () => {

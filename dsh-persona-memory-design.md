@@ -1423,4 +1423,41 @@ agent 那版拿「文件里的 `status`」当变化判据，但 `status` 是写�
 
 `choosePosture` 吃的是性格**参数**（`{caution, exploration, speed}`），不是 `deriveCharacter` 的派生结果——派生结果里没有这三个种子，传进去会全部按 0.5 算，性格偏置静默失效。测试里专门写明了这一点。
 
-验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 13 logic + 14 habit + 13 posture + 26 feedback + 19 method + 16 reflection**。
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 19 logic + 15 habit + 14 posture + 26 feedback + 19 method + 16 reflection**（§49 复检后）。
+
+## 49. v0.6.9：R2 复检与修复
+
+### 49.1 复检抓到的两个 BLOCKER
+
+**① 缺省特征把「没有情境」变成信号**：`featuresOf({})` 返回 `timePressure 0.3 / irreversibility 0.3 / novelty 0.4`，特征之和恒为 1，于是「没有特征就回出厂默认」永远不触发，空输入永远选 `explore`，这些假特征还会被写进日志。
+
+修法：**未提供的特征是 `null` 而不是中值**，并额外返回 `provided` 列表；信号判定只统计真实提供且大于 0 的特征。空输入现在返回 `deliberate`（出厂默认）且 `usedFallback: true`。
+
+**② `/new` 快照不含认知层**：`clearFiles` 会删 `facts.jsonl` / `values.json` 等，但 `memoryEntries` 只扫顶层，快照、预览、计数都没包含 cognition —— 删掉的数据 `/reload` 回不来，而且预览里看不到。这是 R1 修复新引入的洞（修复前 cognition 至少还在）。
+
+修法：`memoryEntries` 纳入 `cognition/` 下所有文件；`restoreSnapshot` 白名单加 `cognition`；`clearMemory` 跳过 `keepFiles`；`previewReset` 过滤掉保留文件；计数改用实际删除集。
+
+### 49.2 其余修复
+
+| 问题 | 修法 |
+|---|---|
+| `recordPosture` 读全文件再重写，并发丢行 + Windows EPERM | 改 `appendFileSync` 单行追加 |
+| 记录写的是缺省填充后的特征 | 只记 `provided`，未知存 `null` |
+| `validateDefaults` 不覆盖 `posture` | 校验 default/weights 键/reads/characterBias |
+| `keep` 从未被读取，`/new` 仍删铁律与身份文件 | 新增 `redline.json` + `keepFiles`，`clearMemory` 跳过；`lessons.md` 仍属记忆会被清（铁律另存红线） |
+| fallback 理由可能谎报为「最高分」 | 先算 `usedFallback` 再分支 |
+| `describePosture` 用全局配置 | 接受 `options`，与选择时同一份 |
+| 测试 footer 放在中间导致 6 条没执行 | 移到末尾；并检查了所有测试文件 |
+
+### 49.3 R2 的定位（写清，免得误读）
+
+**`choosePosture` / `recordPosture` 目前没有生产调用方**：R2 是纯函数 + 测试层，接线与消费在 R3。`postures.jsonl` 现在不会在真实日更里出现。
+
+### 49.4 仍未处理
+
+1. `writeTextAtomic` 的临时名仍是 `pid + Date.now()`（`recordPosture` 已绕开，但别的模块还在用）
+2. `postures.jsonl` 没有轮转/去重，长期无界增长
+3. 奖惩 `valence: 0` 存成 +1；恢复用一次线性而非逐日乘法（§47.3 第 5 条）
+4. 选举「首任观察」按每个 leader 第一任期算，情境交替会永久观察（§47.3 第 6 条）
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 19 logic + 15 habit + 14 posture + 26 feedback + 19 method + 16 reflection**。

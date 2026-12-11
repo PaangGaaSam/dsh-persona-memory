@@ -32,7 +32,7 @@ import {
   writeCurrentState,
 } from '../lib/current-state.js'
 import { deriveCharacter } from '../lib/defaults.js'
-import { resetMemory } from '../lib/reset.js'
+import { resetMemory, restoreSnapshot } from '../lib/reset.js'
 import { defaultValues as emptyValues } from '../lib/values.js'
 
 let passed = 0
@@ -174,8 +174,6 @@ ok('状态：人读描述覆盖四种组合', () => {
   assert.ok(text.includes('累了'))
 })
 
-await Promise.resolve()
-console.log(`\n${passed} logic checks passed`)
 
 ok('当前状态：基线跟着本实例的性格走，不是厂里的 0.5', () => {
   const dir = temp()
@@ -222,7 +220,27 @@ ok('/new：清掉认知层的记忆文件，但保留 self.json（身份）与�
   assert.ok(result.cleared.entries.includes('cognition/relations.json'))
 })
 
+ok('/new：认知层被清掉的文件必须能通过快照找回', () => {
+  const dir = temp()
+  const cog = path.join(dir, 'cognition')
+  fs.mkdirSync(cog, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'profile.md'), 'x', 'utf8')
+  for (const name of ['facts.jsonl', 'values.json', 'self.json', 'redline.json']) {
+    fs.writeFileSync(path.join(cog, name), name, 'utf8')
+  }
+  resetMemory({ root: dir })
+  assert.ok(!fs.existsSync(path.join(cog, 'facts.jsonl')), 'facts 应被清')
+  assert.ok(fs.existsSync(path.join(cog, 'self.json')), '身份应保留')
+  assert.ok(fs.existsSync(path.join(cog, 'redline.json')), '红线应保留')
+  const names = fs.readdirSync(path.join(dir, 'backups'))
+  restoreSnapshot({ root: dir }, names[0])
+  assert.ok(fs.existsSync(path.join(cog, 'facts.jsonl')), '快照必须能把 facts 换回来')
+})
+
 ok('打包：bootstrap 必须进发布包，否则安装后读不到出厂设置', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('bootstrap'), 'package.json files 必须包含 bootstrap')
 })
+
+await Promise.resolve()
+console.log(`\n${passed} logic checks passed`)

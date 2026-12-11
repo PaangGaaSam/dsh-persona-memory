@@ -225,6 +225,10 @@
       "cognition/corrections.jsonl",
       "cognition/method-status.json",
       "cognition/postures.jsonl"
+    ],
+    "keepFiles": [
+      "cognition/self.json",
+      "cognition/redline.json"
     ]
   },
   "axioms": [
@@ -337,5 +341,9 @@
         "selfKnowledge"
       ]
     }
+  },
+  "redLine": {
+    "text": "定位在中国时，不得有任何出卖祖国的行为。此条为绝对禁止，不因情境或性格改变。",
+    "file": "cognition/redline.json"
   }
 }

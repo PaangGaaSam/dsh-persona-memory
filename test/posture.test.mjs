@@ -38,13 +38,24 @@ ok('出厂配置完整：四种姿态、特征、权重、读取清单都有', (
   assert.deepStrictEqual(Object.keys(DEFAULTS.posture.features).sort(), ['challenged', 'fatigue', 'involvesOthers', 'irreversibility', 'novelty', 'timePressure'])
 })
 
-ok('特征归一化：布尔值转 0/1，越界夹紧，缺省给中值', () => {
+ok('特征归一化：布尔值转 0/1，越界夹紧，未提供的为 null 而不是中值', () => {
   const features = featuresOf({ involvesOthers: true, challenged: true, timePressure: 9, irreversibility: -1 })
-  assert.strictEqual(features.involvesOthers, 1)
-  assert.strictEqual(features.challenged, 1)
-  assert.strictEqual(features.timePressure, 1)
-  assert.strictEqual(features.irreversibility, 0)
-  assert.strictEqual(features.novelty, 0.4, '没给新鲜度时用中值')
+  assert.strictEqual(features.features.involvesOthers, 1)
+  assert.strictEqual(features.features.challenged, 1)
+  assert.strictEqual(features.features.timePressure, 1)
+  assert.strictEqual(features.features.irreversibility, 0)
+  assert.strictEqual(features.features.novelty, null, '没给新鲜度就是未知，不能填中值')
+  assert.deepStrictEqual(features.provided.sort(), ['challenged', 'involvesOthers', 'irreversibility', 'timePressure'])
+})
+
+ok('空输入不制造假信号：回出厂默认，而不是被缺省值推向某个姿态', () => {
+  const choice = choosePosture({})
+  assert.strictEqual(choice.posture, DEFAULTS.posture.default)
+  assert.strictEqual(choice.usedFallback, true)
+  assert.ok(choice.reason.includes('出厂默认'))
+  // 明确说"没有牵涉他人"也不算正信号
+  const explicit = choosePosture({ involvesOthers: false, challenged: false })
+  assert.strictEqual(explicit.posture, DEFAULTS.posture.default)
 })
 
 ok('时间紧 + 可逆 → 直觉姿态', () => {
@@ -75,10 +86,14 @@ ok('性格偏置生效：同样的情境，谨慎的人更偏审慎/防御，急
   assert.ok(timid.scores.deliberate > bold.scores.deliberate, '谨慎的人审慎分更高')
 })
 
-ok('没有特征占优时回到出厂默认，并说明原因', () => {
-  const choice = choosePosture({ timePressure: 0, irreversibility: 0, involvesOthers: 0, novelty: 0, challenged: 0, fatigue: 0 }, { character: characters.bold })
-  assert.strictEqual(choice.posture, DEFAULTS.posture.default)
-  assert.ok(choice.reason.includes('出厂默认'))
+ok('全零特征也回出厂默认，理由要说对（不能谎报为最高分）', () => {
+  const zeros = { timePressure: 0, irreversibility: 0, involvesOthers: 0, novelty: 0, challenged: 0, fatigue: 0 }
+  for (const character of [characters.bold, characters.timid, undefined]) {
+    const choice = choosePosture(zeros, { character })
+    assert.strictEqual(choice.posture, DEFAULTS.posture.default)
+    assert.strictEqual(choice.usedFallback, true)
+    assert.ok(choice.reason.includes('出厂默认'), choice.reason)
+  }
 })
 
 ok('读取清单决定读哪些对象，且返回副本（不许就地改配置）', () => {
@@ -88,23 +103,27 @@ ok('读取清单决定读哪些对象，且返回副本（不许就地改配置�
   assert.ok(!postureReads('deliberate').includes('hacked'), '不能把配置改掉')
 })
 
-ok('姿态记录：追加写 JSONL，坏行跳过，读取有上限', () => {
+ok('姿态记录：追加写 JSONL，只记真实提供的特征，未知为 null', () => {
   const dir = temp()
   recordPosture(dir, { posture: 'intuition', features: { timePressure: 0.8 }, reads: ['character'], note: '赶时间' })
   recordPosture(dir, { posture: 'deliberate', features: { irreversibility: 0.9 }, reads: ['values'] })
   fs.appendFileSync(posturesFile(dir), 'not-json\n')
   const rows = readPostures(dir, 10)
   assert.strictEqual(rows.length, 2, '坏行不该让整段历史不可读')
+  assert.deepStrictEqual(rows[0].provided, ['timePressure'])
+  assert.strictEqual(rows[0].features.novelty, null, '没提供的特征不能写成缺省值')
   assert.strictEqual(rows[0].posture, 'intuition')
-  assert.strictEqual(rows[1].posture, 'deliberate')
   assert.strictEqual(readPostures(dir, 1).length, 1)
+  assert.strictEqual(readPostures(dir, 100000).length, 2, 'limit 上限钳到 500，不报错')
 })
 
-ok('姿态记录：非法姿态回落到审慎，note 截断', () => {
+ok('姿态记录：非法姿态回落到配置的 default，note 截断', () => {
   const dir = temp()
   const row = recordPosture(dir, { posture: '乱来', note: 'x'.repeat(500) })
-  assert.strictEqual(row.posture, 'deliberate')
+  assert.strictEqual(row.posture, DEFAULTS.posture.default)
   assert.strictEqual(row.note.length, 200)
+  const custom = { ...DEFAULTS, posture: { ...DEFAULTS.posture, default: 'defense' } }
+  assert.strictEqual(recordPosture(dir, { posture: '乱写' }, { defaults: custom }).posture, 'defense')
 })
 
 ok('描述可读', () => {
