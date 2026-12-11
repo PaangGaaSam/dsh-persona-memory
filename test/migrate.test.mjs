@@ -122,6 +122,38 @@ ok('教训标签：落盘幂等，未知类型不写', () => {
   assert.strictEqual(saved['exp-1'].kind, 'reflection')
 })
 
+ok('待确认的铁律不标（提案还没生效）', () => {
+  const dir = temp()
+  fs.mkdirSync(path.join(dir, 'cognition'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'lessons.md'), [
+    '---', 'version: 1', 'updatedAt: 2026-11-10T00:00:00.000Z', 'title: 教训', '---', '',
+    '## 铁律',
+    '- [rule-1] [作用域 全局] [来源 人] [确认 2026-12-05] 已生效的铁律（锚点：2026-12-05 · 人工新增）',
+    '- [rule-2] [作用域 全局] [待确认] 待确认的提案（锚点：2026-12-05 · 自动）',
+    '',
+  ].join('\n'))
+  const plan = planLessonTags(dir).plan
+  assert.strictEqual(plan.some((row) => row.id === 'rule-1'), true)
+  assert.strictEqual(plan.some((row) => row.id === 'rule-2'), false, 'pending 条目不该被标成方法论')
+})
+
+ok('prune：条目删除或归档后旧标签会被清理', () => {
+  const dir = fixture()
+  const first = migrate(dir)
+  assert.ok(first.profile.changed >= 1)
+  // 把那条偏好改成不命中任何对象（模拟"条目改了"）
+  fs.writeFileSync(path.join(dir, 'profile.md'), [
+    '---', 'version: 1', 'updatedAt: 2026-11-11T00:00:00.000Z', 'title: 与用户协作', '---', '',
+    '## 沟通习惯',
+    '- [pref-1] [置信度 0.80] [最后验证 2026-11-10] 没有提到任何对象的一条。',
+    '',
+  ].join('\n'))
+  const second = migrate(dir)
+  assert.ok(second.profile.pruned >= 1, '旧标签应该被清理')
+  const saved = JSON.parse(fs.readFileSync(profileTagsFile(dir), 'utf8'))
+  assert.strictEqual(saved['pref-1'], undefined)
+})
+
 ok('迁移不碰原文：profile.md 与 lessons.md 字节不变', () => {
   const dir = fixture()
   const profileBefore = fs.readFileSync(path.join(dir, 'profile.md'))

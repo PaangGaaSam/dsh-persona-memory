@@ -29,6 +29,11 @@ ok('每个斜杠命令都有 handler，不能漏注册', () => {
   }
 })
 
+ok('注册调用必须把 handler 传进去，且 migrate 在命令名单里', () => {
+  assert.ok(/handler:\s*handlers\[command\.name\]/.test(source), 'register 时要把 handlers 的返回值交给宿主')
+  assert.ok(SLASH_COMMANDS.some((command) => command.name === 'migrate'), 'SLASH_COMMANDS 必须包含 migrate')
+})
+
 ok('姿态消息查找走 pickTurnMessage 且带 agent id（不能退回 pop）', () => {
   assert.ok(
     /pickTurnMessage\(lastUserByAgent,\s*context\?\.agent\?\.id\)/.test(source),

@@ -1987,3 +1987,19 @@ ctx.on('agent/created', ({ agent }) => {
 - 注入统计用 `renderLayers` 现算，不落盘（口径与真实注入一致）
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 9 migrate + 6 e2e + 4 wiring + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 65. v0.8.5：R4 收口后的两项预防性修复
+
+R4 复检结论是「能收口，最小必修集为空」，但建议在标签被下游消费前补两项。趁便宜先补：
+
+| 项 | 做法 |
+|---|---|
+| 待确认的铁律被标成方法论 | `planLessonTags` 跳过 `pending === true`（提案还没生效） |
+| 标签只增不删 | `applyProfileTags` 支持 prune：删除**本次未匹配**的旧行；仅当本次真的扫到条目才执行（避免 `profile.md` 读坏时清空标签） |
+| 预览的 `scanned` 把作废条目算进去 | 只统计非 archive 分区 |
+| `/migrate apply` 写盘失败会抛异常 | 包 `try/catch` 返回 `kind:'error'` |
+| wiring 不覆盖注册调用 | 新增两条源码断言：`handler: handlers[command.name]` 存在、`SLASH_COMMANDS` 含 `migrate` |
+
+新增测试：pending 跳过、prune 生效（条目改成不命中后旧标签被清）。
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 5 wiring + 26 feedback + 19 method + 16 reflection**，exit 0。
