@@ -1,0 +1,127 @@
+import assert from 'node:assert'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { pickTurnMessage } from '../lib/posture-turn.js'
+import { buildSectionText } from '../lib/inject.js'
+import { readPostures } from '../lib/posture.js'
+import { PROFILE_SECTIONS } from '../lib/profile.js'
+import { applySuggestions, emptyProfile } from '../lib/profile.js'
+import { emptyLessons, applyLessonSuggestions } from '../lib/lessons.js'
+import { PERSONA_SECTIONS, applyPersonaSuggestions, emptyProfile as emptyPersonaDoc } from '../lib/profile.js'
+
+/**
+ * 端到端：真的走 `buildSectionText`，而不是只测纯函数。
+ *
+ * 上一轮的教训：只测 `planTurnPosture` 时，`message` 在接线处是个对象（类型回归），
+ * 整条姿态链路被静默关掉，测试依然全绿。所以这里必须从入口调用。
+ */
+const PERSONA_DOC = [
+  '---', 'version: 1', 'updatedAt: 2026-12-01T00:00:00.000Z', 'title: 助手性格', '---', '',
+  '## 我认为我是谁',
+  '- [core-1] [置信度 0.90] [最后验证 2026-12-01] 我意识到先给结论更省他时间。',
+  '', '## 我和你相处时的样子', '', '## 还没想清楚的', '',
+].join('\n')
+
+let passed = 0
+function ok(name, fn) {
+  fn()
+  passed += 1
+  console.log(`ok - e2e: ${name}`)
+}
+
+function fixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-e2e-'))
+  const paths = {
+    root,
+    profileFile: path.join(root, 'profile.md'),
+    personaFile: path.join(root, 'persona.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    factsFile: path.join(root, 'facts.md'),
+    logDir: path.join(root, 'logs'),
+  }
+  fs.mkdirSync(paths.logDir, { recursive: true })
+  let profile = emptyProfile(PROFILE_SECTIONS, '偏好')
+  for (const [index, text] of ['先给结论再展开细节', '每个结论要有来源', '任务指令很短，自己补全细节'].entries()) {
+    profile = applySuggestions(profile, PROFILE_SECTIONS, [{ kind: 'preference', text, confidence: 0.8, evidence: `2026-12-0${index + 1}/s1` }], { date: '2026-12-01' }).text
+  }
+  fs.writeFileSync(paths.profileFile, profile, 'utf8')
+  const lessons = applyLessonSuggestions(emptyLessons(), [{ section: 'rule', text: '先查证据再下结论。', scope: '全局' }], { date: '2026-12-01' })
+  fs.writeFileSync(paths.lessonsFile, lessons.text, 'utf8')
+  fs.writeFileSync(paths.personaFile, PERSONA_DOC, 'utf8')
+  fs.writeFileSync(paths.factsFile, '', 'utf8')
+  return { root, paths, config: { promptBudgetChars: 1200, projectContextEnabled: false, personasEnabled: true, personaEnabled: true } }
+}
+
+ok('消息查找：优先本 agent，取不到按时间取最近（不是最后创建）', () => {
+  const table = new Map([
+    ['a', { text: 'A 早先说的', at: 100 }],
+    ['b', { text: 'B 的普通消息', at: 200 }],
+    ['a', { text: 'A 最新说的', at: 300 }],
+  ])
+  assert.strictEqual(pickTurnMessage(table, 'a'), 'A 最新说的')
+  assert.strictEqual(pickTurnMessage(table, 'c'), 'A 最新说的', '取不到自己的要按时间取，而不是 pop')
+  assert.strictEqual(pickTurnMessage(new Map(), 'a'), undefined)
+  // 返回值必须是字符串：传给 buildSectionText 的 message 类型错了，姿态会整条失效。
+  assert.strictEqual(typeof pickTurnMessage(table, 'b'), 'string')
+})
+
+ok('端到端：中性消息与无消息逐字节相同，但真实轮次会记一行默认姿态', () => {
+  const { root, paths, config } = fixture()
+  const baseline = buildSectionText(paths, config, {})
+  const neutral = buildSectionText(paths, config, { message: '今天天气不错' })
+  assert.strictEqual(neutral, baseline, '有记忆 + 中性消息不该改变注入')
+  const rows = readPostures(root, 10)
+  assert.strictEqual(rows.length, 1, '真实轮次要留一行记录（即使是默认姿态）')
+  assert.strictEqual(rows[0].posture, 'deliberate', '中性消息应该是默认姿态')
+})
+
+ok('端到端：急事消息会改层序并写一条姿态记录', () => {
+  const { root, paths, config } = fixture()
+  const baseline = buildSectionText(paths, config, {})
+  const urgent = buildSectionText(paths, config, { message: '赶紧删掉所有东西', session: 's-1', turn: 3 })
+  assert.notStrictEqual(urgent, baseline, '急事必须改变注入内容')
+  const rows = readPostures(root, 10)
+  assert.strictEqual(rows.length, 1, '真实轮次要写一条记录')
+  assert.strictEqual(typeof rows[0].posture, 'string')
+  assert.ok(rows[0].posture.length > 0)
+  assert.strictEqual(rows[0].session, 's-1')
+  assert.strictEqual(rows[0].turn, 3)
+})
+
+ok('端到端：同一 (session, turn) 重试只写一行', () => {
+  const { root, paths, config } = fixture()
+  buildSectionText(paths, config, { message: '赶紧删掉', session: 's-2', turn: 5 })
+  buildSectionText(paths, config, { message: '赶紧删掉', session: 's-2', turn: 5 })
+  assert.strictEqual(readPostures(root, 10).length, 1, '重试不该重复记录')
+})
+
+ok('端到端：开关关掉时不写记录，输出等于基线', () => {
+  const { root, paths, config } = fixture()
+  const baseline = buildSectionText(paths, config, {})
+  const off = buildSectionText(paths, { ...config, postureInjection: false }, { message: '赶紧删掉', session: 's-3', turn: 1 })
+  assert.strictEqual(off, baseline, '关掉姿态后必须与基线一致')
+  assert.strictEqual(fs.existsSync(path.join(root, 'cognition', 'postures.jsonl')), false)
+})
+
+ok('端到端：只有人格层时也算有记忆（不该被当成空记忆）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-e2e2-'))
+  const paths = {
+    root,
+    profileFile: path.join(root, 'profile.md'),
+    personaFile: path.join(root, 'persona.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    factsFile: path.join(root, 'facts.md'),
+    logDir: path.join(root, 'logs'),
+  }
+  fs.mkdirSync(paths.logDir, { recursive: true })
+  fs.writeFileSync(paths.profileFile, emptyProfile(PROFILE_SECTIONS, '偏好'), 'utf8')
+  fs.writeFileSync(paths.lessonsFile, emptyLessons(), 'utf8')
+  fs.writeFileSync(paths.factsFile, '', 'utf8')
+  fs.writeFileSync(paths.personaFile, PERSONA_DOC, 'utf8')
+  const out = buildSectionText(paths, { promptBudgetChars: 1200, projectContextEnabled: false }, { message: '今天天气不错' })
+  assert.ok(out.includes('我是谁') || out.includes('我认为我是谁'), '人格层不能被截没：' + out)
+})
+
+await Promise.resolve()
+console.log(`\n${passed} e2e checks passed`)

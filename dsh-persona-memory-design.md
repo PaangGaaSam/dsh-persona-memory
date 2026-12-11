@@ -1884,3 +1884,38 @@ ctx.on('agent/created', ({ agent }) => {
 - 对象改名后重跑会更新映射（别名仍能命中）
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 7 migrate + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 62. v0.8.2：第七轮复检修复（类型回归把整条链路关掉了）
+
+### 62.1 BLOCKER：`message` 变成了对象
+
+0.8.0 把 `lastUserByAgent` 的 value 从字符串改成 `{text, at}`，但消费者那行仍是
+`[...values()].pop()` —— 返回的是**记录对象**，`buildSectionText` 只认字符串，
+于是 `hasTurn=false`，姿态注入与 `postures.jsonl` 记录**整体不执行**。
+
+上一轮两个 BLOCKER 的可见症状之所以消失，是因为整条链路被这个类型回归关掉了，
+不是修复真的接上了。真实数据目录里 `postures.jsonl` 不存在就是旁证。
+
+修法：
+- 新增 `pickTurnMessage(table, agentId)`：先按 `context.agent.id` 命中，取不到按 `at` 取最近
+- **不再用 `pop()`**：Map 的插入序不等于时间序，`set` 已存在的键不会改变顺序
+- 函数放在 `lib/posture-turn.js`（`lib/index.js` 依赖宿主包，测试无法导入）
+
+### 62.2 端到端测试（这次是真的走入口）
+
+新增 `test/e2e-inject.test.mjs` 6 条，覆盖上一轮"全绿但行为错"的盲区：
+
+- 中性消息的注入与无消息**逐字节相同**
+- 急事消息改变层序并写一条记录（session/turn 落盘）
+- 同一 `(session, turn)` 重试只写一行
+- 开关关掉时输出等于基线、不写记录
+- 只有人格层时也算"有记忆"
+- `pickTurnMessage` 返回**字符串**（类型错了整条链路静默失效，这条专门防它）
+
+### 62.3 其余
+
+- `hasMemoryMatch` 补上 `persona.chars`：只有人格层时不该被当成空记忆
+- 截断保底改成「标题 + 第一条正文」：只留裸 bullet 会丢掉"这些是从对话里长出来的"语义
+- `postureInjection` 从项目预算注释下挪到布尔项旁边
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 7 migrate + 6 e2e + 26 feedback + 19 method + 16 reflection**，exit 0。
