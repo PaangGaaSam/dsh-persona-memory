@@ -2105,3 +2105,42 @@ git revert <本次提交>
 | 删导出后留下 3 处悬空 JSDoc | 删掉 |
 
 验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 6 wiring + 8 idle + 26 feedback + 20 method + 16 reflection**，exit 0。
+
+## 70. v0.9.3：R7 复检修复
+
+### 70.1 三条 MAJOR
+
+**① 空闲判定只在插件加载那一刻**
+`shouldRunIdle` 只在 `apply()` 调一次。宿主进程常驻时，这等于「只有当插件重载时才看一眼」——真实日志显示今天 0 条 `loaded`，上次加载是昨天。R7 的卖点「没有输入时也在运转」不成立。
+
+修法：挂进已有的 60 秒 `tick()`（成本实测 <4ms），加载时那次保留为即时检查。
+
+**② 习惯衰减算完就丢**
+`decayHabits` 只返回被归档的 id，`archived.length === 0` 就不写盘。5 天没用的习惯强度衰减了 0.02，磁盘还是旧值，下次 `activateHabit` 又从旧值 +0.02——**强度只增不减**。
+
+修法：返回 `{ archived, changed }`，有变化就写盘；顺带让**摇摆中的习惯不被自动归档**（那等于替还在评估的习惯下结论）。
+
+**③ 维护的两个库没有生产写入方**
+`habits.json` / `appetites.json` 在生产里没人写，所以 `runIdle` 实际恒为「0 条可整理」，和「跑成功」不可区分。
+
+修法（这一版能做的）：日志改成如实说明——没有可整理条目时写「没有可整理的条目（habits/appetites 还没有生产写入方）」，不再假装整理了 0 条。真正的写入方（兴趣升格、刺激判定）留到后续。
+
+### 70.2 其余修复
+
+| 问题 | 修法 |
+|---|---|
+| `logs/` 与 `cognition/` 的新写入被当成「有人活动」 | `lastActivityAt` 只信 `profile/persona/lessons/facts` 与 `daily/` |
+| 首次运行 `days=0`，耐受完全不恢复 | 最小窗口按 1 天算 |
+| 恢复窗口用全局间隔，不看每条 `lastAt` | 按条截断：`min(elapsed, now − lastAt)` |
+| `idle.afterHours` 拼错会 fail-open（每次都整理） | 非数字退回 6 小时；`validateDefaults` 校验 `idle` |
+| 未来 mtime 会让空闲永久关闭 | `active > now` 时忽略 |
+| 目录内单条 `stat` 失败中断整目录 | 逐条 catch |
+| 冷却分支在默认参数下是死代码 | 补「`afterHours < cooldownHours`」用例，确认冷却真的能拦住 |
+| 日志把数组插进模板串 | 改成 `.length` |
+| 未使用的 `readIdleLog` 导入、死配置 `backlogThreshold` | 删掉 |
+
+### 70.3 诚实定位
+
+R7 目前是**「机制搭好、输入还没来」**：空闲触发、衰减、恢复、记录都通了，但 `habits.json` / `appetites.json` 还没有生产写入方，所以实际整理量常为 0。这一点写进日志与文档，不再让人以为它在干活。
+
+验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 6 wiring + 10 idle + 26 feedback + 20 method + 16 reflection**，exit 0。

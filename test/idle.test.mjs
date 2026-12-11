@@ -47,6 +47,20 @@ ok('空闲判定：超过 afterHours 且不在冷却时才跑', () => {
   assert.strictEqual(shouldRunIdle({ root: dir, config: {}, idleState: { lastIdleAt: now - 3600 * 1000 }, now }).run, false)
 })
 
+ok('空闲判定：参数写错不当成"每次都跑"，冷却在 afterHours<cooldown 时才生效', () => {
+  const dir = temp()
+  const now = Date.now()
+  profileOnly(dir, now - 30 * 60 * 1000)
+  // afterHours 写成字符串：退回默认 6 小时，不该立刻跑
+  assert.strictEqual(shouldRunIdle({ root: dir, config: { idle: { afterHours: 'abc', cooldownHours: 'abc' } }, idleState: {}, now }).run, false)
+  // afterHours=2 / cooldown=10：刚整理过 3 小时 → 被冷却挡住
+  const dir2 = temp()
+  profileOnly(dir2, now - 3 * 3600 * 1000)
+  const decision = shouldRunIdle({ root: dir2, config: { idle: { afterHours: 2, cooldownHours: 10 } }, idleState: { lastIdleAt: now - 3 * 3600 * 1000 }, now })
+  assert.strictEqual(decision.run, false)
+  assert.ok(decision.reason.includes('冷却'), decision.reason)
+})
+
 ok('空闲判定：开关关掉就不跑（默认开）', () => {
   const dir = temp()
   const now = Date.now()
@@ -72,10 +86,15 @@ ok('整理：奖惩耐受按天恢复，并记一条 idle.jsonl', () => {
   const appetites = defaultAppetites()
   applyStimulus(appetites, { category: '被信任', valence: 0.6 })
   writeAppetites(dir, appetites)
-  const now = Date.now()
-  runIdle({ root: dir, now: now + 3 * 86400000 })
+  const trigger = Date.now() + 3 * 86400000
+  // 把刺激时间回拨，确保恢复窗口覆盖它
+  const entry = readAppetites(dir).categories[0]
+  entry.lastAt = new Date(Date.now() - 3 * 86400000).toISOString()
+  writeAppetites(dir, readAppetites(dir))
+  const before = readAppetites(dir).categories[0].tolerance
+  runIdle({ root: dir, now: trigger })
   const after = readAppetites(dir).categories[0].tolerance
-  assert.ok(after >= 0, '耐受不会变负')
+  assert.ok(after < before, '耐受必须真的下降：' + before + ' -> ' + after)
   const rows = readIdleLog(dir)
   assert.strictEqual(rows.length, 1)
   assert.ok(typeof rows[0].at === 'string')
@@ -95,6 +114,17 @@ ok('空目录：没有活动记录也能跑，不抛错', () => {
   const result = runIdle({ root: dir, now: Date.now() })
   assert.deepStrictEqual(result.habitsArchived, [])
   assert.ok(fs.existsSync(idleLogFile(dir)))
+})
+
+ok('logs 里的新写入不算"有人活动"（否则空闲永远不触发）', () => {
+  const dir = temp()
+  const old = Date.now() - 10 * 3600 * 1000
+  profileOnly(dir, old)
+  fs.mkdirSync(path.join(dir, 'logs'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'logs', 'inject.log'), 'log')
+  const active = lastActivityAt(dir)
+  assert.ok(Math.abs(active - old) < 5000, 'logs 不该把活动时间刷新到现在')
+  assert.strictEqual(shouldRunIdle({ root: dir, config: {}, idleState: {}, now: Date.now() }).run, true)
 })
 
 ok('lastActivityAt 取的是最大 mtime', () => {

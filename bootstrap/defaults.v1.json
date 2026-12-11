@@ -195,8 +195,7 @@
   "idle": {
     "enabled": true,
     "afterHours": 6,
-    "cooldownHours": 6,
-    "backlogThreshold": 20
+    "cooldownHours": 6
   },
   "newSemantics": {
     "keep": [

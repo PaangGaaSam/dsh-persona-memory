@@ -138,6 +138,14 @@ ok('校验能抓出结构问题并给中文原因', () => {
   assert.ok(biasErrors.some((line) => line.includes('characterBias.cautious')), '种子名写错必须报')
   assert.ok(biasErrors.some((line) => line.includes('必须是数字')))
   assert.ok(biasErrors.some((line) => line.includes('valuesMaturity')))
+  const badIdle = JSON.parse(JSON.stringify(DEFAULTS))
+  badIdle.idle.afterHours = 'six'
+  badIdle.idle.cooldownHours = -1
+  badIdle.idle.enabled = 'yes'
+  const idleErrors = validateDefaults(badIdle)
+  assert.ok(idleErrors.some((line) => line.includes('idle.afterHours')))
+  assert.ok(idleErrors.some((line) => line.includes('idle.cooldownHours')))
+  assert.ok(idleErrors.some((line) => line.includes('idle.enabled')))
 })
 
 ok('/new 语义写死在出厂设置里：留红线与身份', () => {

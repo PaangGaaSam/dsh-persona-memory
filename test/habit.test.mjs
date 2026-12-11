@@ -98,7 +98,8 @@ ok('奖惩：耐受按天恢复，恢复后效用回升', () => {
   applyStimulus(appetites, { category: '被信任' })
   applyStimulus(appetites, { category: '被信任' })
   const tired = appetites.categories[0].tolerance
-  const changed = recoverAppetites(appetites, 5)
+  // 恢复窗口按"上次刺激到现在"截断，所以 now 要往后推，否则窗口是 0 天。
+  const changed = recoverAppetites(appetites, 5, { now: Date.now() + 5 * 86400000 })
   assert.ok(changed.includes('被信任'))
   const after = appetites.categories[0].tolerance
   assert.ok(after < tired)
@@ -147,7 +148,7 @@ ok('习惯：长期不用会衰减并归档，归档强度被记住', () => {
   const habits = defaultHabits()
   addHabit(habits, { text: '先跑测试再提交', source: 'character', strength: 0.3, maintenance_days: 1 })
   const later = new Date(Date.now() + 120 * 86400000)
-  const archived = decayHabits(habits, later)
+  const { archived } = decayHabits(habits, later)
   assert.strictEqual(archived.length, 1)
   assert.strictEqual(habits.habits[0].status, 'archived')
   assert.ok(habits.habits[0].archived_strength !== null)
@@ -156,7 +157,7 @@ ok('习惯：长期不用会衰减并归档，归档强度被记住', () => {
 ok('习惯：真实归档后拾回，强度不低于归档线，不会立即再归档', () => {
   const habits = defaultHabits()
   addHabit(habits, { text: '先记录再说结论', source: 'metacognition', strength: 0.3, maintenance_days: 1 })
-  const archived = decayHabits(habits, new Date(Date.now() + 40 * 86400000))
+  const { archived } = decayHabits(habits, new Date(Date.now() + 40 * 86400000))
   assert.strictEqual(archived.length, 1, '长期不用应当归档')
   const id = habits.habits[0].id
   const before = habits.habits[0].archived_strength
@@ -213,6 +214,24 @@ ok('习惯：维持时长默认吃性格派生值，不是派生表的 base', ()
   const plain = defaultHabits()
   addHabit(plain, { text: '默认值', source: 'character' })
   assert.strictEqual(plain.habits[0].maintenance_days, 15, '没给派生值时回落到 base')
+})
+
+ok('习惯：未归档的强度衰减也要报 changed（否则算完就丢）', () => {
+  const habits = defaultHabits()
+  addHabit(habits, { text: '先查证据', source: 'character', strength: 0.5, maintenance_days: 1 })
+  const { archived, changed } = decayHabits(habits, new Date(Date.now() + 4 * 86400000))
+  assert.strictEqual(archived.length, 0)
+  assert.ok(changed > 0, '强度掉了就要报告变化')
+  assert.ok(habits.habits[0].strength < 0.5)
+})
+
+ok('习惯：摇摆中的不会被自动归档（不能替它下结论）', () => {
+  const habits = defaultHabits()
+  addHabit(habits, { text: '先问范围再动手', source: 'interest', strength: 0.7, maintenance_days: 1 })
+  startWobble(habits, habits.habits[0].id, '在评估')
+  const { archived } = decayHabits(habits, new Date(Date.now() + 400 * 86400000))
+  assert.strictEqual(archived.length, 0)
+  assert.strictEqual(habits.habits[0].status, 'wobbling')
 })
 
 ok('习惯：写盘幂等，描述可读', () => {
