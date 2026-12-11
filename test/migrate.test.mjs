@@ -1,0 +1,115 @@
+import assert from 'node:assert'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  applyLessonTags,
+  applyProfileTags,
+  classifyLesson,
+  lessonTagsFile,
+  migrate,
+  planLessonTags,
+  planProfileTags,
+  profileTagsFile,
+} from '../lib/migrate.js'
+
+let passed = 0
+function ok(name, fn) {
+  fn()
+  passed += 1
+  console.log(`ok - migrate: ${name}`)
+}
+
+const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-migrate-'))
+
+function fixture(options = {}) {
+  const dir = temp()
+  fs.mkdirSync(path.join(dir, 'cognition'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), JSON.stringify({
+    version: 1,
+    objects: options.objects ?? [{ id: 'obj-user', name: '用户', aliases: ['他'] }],
+  }))
+  fs.writeFileSync(path.join(dir, 'profile.md'), [
+    '---', 'version: 1', 'updatedAt: 2026-11-10T00:00:00.000Z', 'title: 与用户协作', '---', '',
+    '## 沟通习惯',
+    '- [pref-1] [置信度 0.80] [最后验证 2026-11-10] 用户喜欢先给结论。',
+    '- [pref-2] [置信度 0.80] [最后验证 2026-11-10] 这个仓库的测试要先跑。',
+    '',
+  ].join('\n'))
+  fs.writeFileSync(path.join(dir, 'lessons.md'), [
+    '---', 'version: 1', 'updatedAt: 2026-11-10T00:00:00.000Z', 'title: 教训', '---', '',
+    '## 铁律',
+    '- [rule-1] [作用域 全局] [来源 人] [确认 2026-12-05] 先查证据再下结论（锚点：2026-12-05 · 人工新增）',
+    '',
+    '## 时效经验',
+    '- [exp-1] [作用域 全局] [来源 人] [确认 2026-12-05] 因为没查日志，翻车了一次（锚点：2026-12-05 · 人工新增）',
+    '',
+  ].join('\n'))
+  return dir
+}
+
+ok('画像打标签：只匹配名字/别名，匹配不到就不标', () => {
+  const dir = fixture()
+  const { plan, scanned } = planProfileTags(dir)
+  assert.ok(scanned >= 2)
+  const matched = plan.find((row) => row.id === 'pref-1')
+  assert.deepStrictEqual(matched.objects, ['obj-user'])
+  assert.strictEqual(plan.some((row) => row.id === 'pref-2'), false, '没提到对象就不该硬标')
+})
+
+ok('画像标签落盘：幂等，第二次不写', () => {
+  const dir = fixture()
+  const first = migrate(dir)
+  assert.strictEqual(first.profile.changed, 1)
+  const second = migrate(dir)
+  assert.strictEqual(second.profile.changed, 0, '第二次运行不该重复写')
+  const saved = JSON.parse(fs.readFileSync(profileTagsFile(dir), 'utf8'))
+  assert.deepStrictEqual(saved['pref-1'].objects, ['obj-user'])
+})
+
+ok('画像标签：对象改名后重跑会更新映射', () => {
+  const dir = fixture()
+  applyProfileTags(dir, planProfileTags(dir).plan)
+  const renamed = { id: 'obj-user', name: '本人', aliases: ['用户'] }
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), JSON.stringify({ version: 1, objects: [renamed] }))
+  const plan = planProfileTags(dir).plan
+  assert.ok(plan.every((row) => row.objects.includes('obj-user')), '别名还能命中')
+})
+
+ok('教训分类：铁律默认算方法论，带翻车原因算复盘', () => {
+  assert.strictEqual(classifyLesson({ kind: 'rule', text: '先查证据再下结论。' }), 'method')
+  assert.strictEqual(classifyLesson({ kind: 'exp', text: '因为没查日志，翻车了一次。' }), 'reflection')
+  assert.strictEqual(classifyLesson({ kind: 'exp', text: '这句话既没有原因也没有做法。' }), null)
+})
+
+ok('教训标签：落盘幂等，未知类型不写', () => {
+  const dir = fixture()
+  const first = migrate(dir)
+  assert.ok(first.lessons.changed >= 1)
+  const second = migrate(dir)
+  assert.strictEqual(second.lessons.changed, 0)
+  const saved = JSON.parse(fs.readFileSync(lessonTagsFile(dir), 'utf8'))
+  assert.strictEqual(saved['rule-1'].kind, 'method')
+  assert.strictEqual(saved['exp-1'].kind, 'reflection')
+})
+
+ok('迁移不碰原文：profile.md 与 lessons.md 字节不变', () => {
+  const dir = fixture()
+  const profileBefore = fs.readFileSync(path.join(dir, 'profile.md'))
+  const lessonsBefore = fs.readFileSync(path.join(dir, 'lessons.md'))
+  migrate(dir)
+  assert.ok(fs.readFileSync(path.join(dir, 'profile.md')).equals(profileBefore), '画像原文不该被改写')
+  assert.ok(fs.readFileSync(path.join(dir, 'lessons.md')).equals(lessonsBefore), '教训原文不该被改写')
+})
+
+ok('空数据：没有画像/教训时不抛错，也不写空文件', () => {
+  const dir = temp()
+  const result = migrate(dir)
+  assert.strictEqual(result.profile.scanned, 0)
+  assert.strictEqual(result.lessons.classified, 0)
+  assert.strictEqual(fs.existsSync(profileTagsFile(dir)), false)
+  assert.strictEqual(fs.existsSync(lessonTagsFile(dir)), false)
+})
+
+await Promise.resolve()
+console.log(`\n${passed} migrate checks passed`)

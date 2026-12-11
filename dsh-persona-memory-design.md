@@ -1840,3 +1840,47 @@ ctx.on('agent/created', ({ agent }) => {
 - 一轮滞后（§58）
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 61. v0.8.1：R4 存量迁移（只加标签，不改原文）
+
+### 61.1 为什么用旁挂文件
+
+`profile.md` / `lessons.md` 是用户能直接读写的文本。往里塞标签会改渲染规格，一旦解析器与渲染器不同步，旧条目会被判成坏行——**等于变相删数据**。
+
+所以迁移只写两个旁挂表：
+
+| 文件 | 内容 |
+|---|---|
+| `cognition/profile-tags.json` | `{ <条目id>: { objects: [...], section, at } }` |
+| `cognition/lesson-tags.json` | `{ <条目id>: { kind: 'method' | 'reflection', section, at } }` |
+
+好处：幂等、可整体删掉回滚、原文一个字节不动（有测试断言字节相等）。
+
+### 61.2 规则
+
+**画像打标签**：条目正文里出现对象的**名字或别名**才命中；一个条目可同时属于多个对象；匹配不到就不标（迁错比没迁更糟）。
+
+**教训分类**：
+
+- 铁律 → 方法论（除非带"因为/翻车"且没有做法词）
+- 经验 → 含「下次/以后/应该先/做法/步骤」→ 方法论；含「因为/原因/导致/翻车/失误」→ 复盘；都没有 → 留空不标
+
+否定词做了处理（「没有做法」不算方法论）。
+
+### 61.3 用法
+
+```
+/migrate         预览：能对上多少条，列出前 10 条
+/migrate apply   落盘（只写两个旁挂表）
+```
+
+默认预览的理由：这是给已有数据加标签，标错要能先看清单。
+
+### 61.4 验收
+
+- 幂等：第二次 `apply` 写入 0 条
+- 原文不变：`profile.md` / `lessons.md` 字节相等
+- 空数据不抛错、不写空文件
+- 对象改名后重跑会更新映射（别名仍能命中）
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 7 migrate + 26 feedback + 19 method + 16 reflection**，exit 0。

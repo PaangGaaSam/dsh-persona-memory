@@ -15,6 +15,7 @@ import './habit.test.mjs'
 import './posture.test.mjs'
 import './alignment.test.mjs'
 import './posture-turn.test.mjs'
+import './migrate.test.mjs'
 import './feedback.test.mjs'
 // P2b-2：复盘生成（纠正 → 事实 + 复盘）的测试单独一个文件，但仍在同一个入口跑。
 import './reflection.test.mjs'
@@ -4531,7 +4532,7 @@ ok('reset: restore overwrites what the snapshot has and keeps the rest', () => {
 
 ok('slash: the palette copy is Chinese and the argument tokens stay English', () => {
   const byName = new Map(SLASH_COMMANDS.map((entry) => [entry.name, entry]))
-  assert.deepStrictEqual([...byName.keys()].sort(), ['backup', 'new', 'reload'])
+  assert.deepStrictEqual([...byName.keys()].sort(), ['backup', 'migrate', 'new', 'reload'])
   for (const command of SLASH_COMMANDS) {
     assert.ok(command.description.trim().length > 0, `${command.name} needs a description`)
     assert.ok(/[\u4e00-\u9fff]/.test(command.description), `${command.name} description must be Chinese`)
