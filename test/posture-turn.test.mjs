@@ -6,7 +6,6 @@ import { DEFAULTS } from '../lib/defaults.js'
 import { recordPosture, readPostures } from '../lib/posture.js'
 import { isSameTurn, orderLayersByPosture, shouldRecordPosture } from '../lib/inject.js'
 import {
-  LAYER_PLANS,
   applyPostureToLayers,
   featuresFromSignals,
   planForPosture,
@@ -76,7 +75,7 @@ ok('层计划：审慎保持现状，其他姿态只调顺序与上限', () => {
   assert.deepStrictEqual(planForPosture('defense').order[0], 'lessons')
   // 非法姿态回落到审慎，不抛错
   assert.deepStrictEqual(planForPosture('乱写'), deliberate)
-  for (const [name, plan] of Object.entries(LAYER_PLANS)) {
+  for (const [name, plan] of Object.entries(DEFAULTS.posture.layerPlans)) {
     for (const cap of Object.values(plan.caps)) assert.ok(cap > 0 && cap <= 1, name + ' 的系数必须在 (0,1]')
   }
 })

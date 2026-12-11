@@ -341,6 +341,56 @@
         "redLine",
         "selfKnowledge"
       ]
+    },
+    "layerPlans": {
+      "intuition": {
+        "order": [
+          "persona",
+          "profile",
+          "lessons"
+        ],
+        "caps": {
+          "persona": 1,
+          "profile": 0.8,
+          "lessons": 0.6
+        }
+      },
+      "deliberate": {
+        "order": [
+          "lessons",
+          "profile",
+          "persona"
+        ],
+        "caps": {
+          "profile": 1,
+          "lessons": 1,
+          "persona": 1
+        }
+      },
+      "explore": {
+        "order": [
+          "profile",
+          "lessons",
+          "persona"
+        ],
+        "caps": {
+          "profile": 1,
+          "lessons": 0.8,
+          "persona": 0.8
+        }
+      },
+      "defense": {
+        "order": [
+          "lessons",
+          "persona",
+          "profile"
+        ],
+        "caps": {
+          "lessons": 1,
+          "persona": 1,
+          "profile": 0.7
+        }
+      }
     }
   },
   "redLine": {

@@ -1685,8 +1685,12 @@ buildSectionText(paths, config, { message, session, turn })
 0.7.7 起会尽力从 context 取 `message / session / turn`（`firstString` 兜多个字段名），
 取不到就按出厂默认，不编造消息。
 
-**宿主是否每轮重建 system prompt 尚未验证**：如果不是每轮重建，姿态在生产里就不会变。
-所以当前状态是「API 就绪 + 尽力接线」，不是「R3 已在生产生效」。验证方法：跑一轮真实对话，看 `cognition/postures.jsonl` 是否出现新行。
+**宿主契约已查证**（`@deepseek-ai/dsh-system-prompt` README）：
+
+- agent loop **每个 proposed step 调一次 `assemble(context)`**，在 `agent/pre-step` 之前——所以 section 的 `text` 回调确实每轮都会执行
+- 但 `context` 里只有 `modelSelection` 与 `toolSet`，**没有本轮用户消息**
+
+所以 `firstString(context?.message…)` 在生产里不会命中。当前状态是「API 就绪 + 默认姿态生效」，**消息驱动的姿态尚未接通**。要接通需要注册 `agent/pre-step`（waterfall）把消息记到插件状态，下一次装配用上一轮的消息——这是 R4 的候选任务。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 14 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
 
@@ -1718,3 +1722,14 @@ buildSectionText(paths, config, { message, session, turn })
 - 预算超了由 `renderLayers` 自身按各层额度截断，姿态不再参与
 - 没有「空间压力」这个特征，`featuresFromSignals` 明确忽略 `budgetRatio`
 - 这套改动没有降低注入总量，只保证「急不急」不被预算污染
+
+
+## 57. v0.7.8：R3 剩余三项
+
+| 项 | 做法 |
+|---|---|
+| 层计划硬编码 | `LAYER_PLANS` 下沉到 `defaults.posture.layerPlans`，代码只读；`validateDefaults` 校验顺序必须含三层、额度在 (0,1] |
+| 姿态记录没有读者 | `/cognition` 返回最近 20 条与总数 `posturesTotal`（不进 `counts`，那个结构被测试钉着） |
+| 探索姿态不可达 | 装配时按「记忆里有没有相关内容」给 `hasMemoryMatch`；记忆为空 → novelty 0.7 → 探索可达。这是近似信号，文档写明 |
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 18 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
