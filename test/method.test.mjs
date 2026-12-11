@@ -429,6 +429,16 @@ ok('/cognition：counts 里三类方法论状态现算', async () => {
   })
   assert.strictEqual(body.status, 200)
   const payload = JSON.parse(body.body)
+  // R5：面板要看到 R1 的六个对象与注入统计，不只是计数
+  assert.ok(payload.character !== undefined, '面板要有性格')
+  assert.strictEqual(typeof payload.character.summary, 'string')
+  assert.strictEqual(typeof payload.values?.mature, 'boolean')
+  assert.strictEqual(typeof payload.state, 'string')
+  assert.strictEqual(typeof payload.habits?.total, 'number')
+  assert.ok(Array.isArray(payload.interests?.interests))
+  assert.strictEqual(typeof payload.injection?.used, 'number')
+  assert.strictEqual(typeof payload.injection?.budget, 'number')
+  assert.strictEqual(typeof payload.redLine, 'string')
   assert.deepStrictEqual(payload.counts, {
     objects: 0,
     relations: 0,

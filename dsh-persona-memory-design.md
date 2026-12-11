@@ -1956,3 +1956,34 @@ ctx.on('agent/created', ({ agent }) => {
 | 探索姿态不可达 | `hasMemoryMatch` 去掉 `persona.chars`：人格是"我是谁"，不是"对这件事的经历" |
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 9 migrate + 6 e2e + 4 wiring + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 64. v0.8.4：R5 面板（认知对象 + 注入统计）
+
+### 64.1 服务端：`/cognition` 扩展
+
+新增字段（只读摘要，不做判断）：
+
+| 字段 | 内容 |
+|---|---|
+| `character` | 三个种子参数、派生值、一句 summary、trait 列表 |
+| `values` | 是否成熟（evidence/threshold）、当前 leader、公理条数 |
+| `state` | 一句人读状态（情绪/唤醒/耐心/疲劳） |
+| `habits` | 总数 + 在用/摇摆/归档计数 + 前 5 条 |
+| `interests` | 前 5 个兴趣的注意力占比 + 六项行为倾向 |
+| `injection` | `used / budget / truncated / layers` + 各层字符数 |
+| `redLine` | 红线正文 |
+
+`injection` 是这次刻意加的：**姿态会按比例裁层，但裁剪是静默的**。面板必须能显示「用了多少、是否接近上限」，否则用户只会觉得「它怎么没记住」。
+
+### 64.2 客户端：认知卡
+
+新增一张折叠卡「认知对象」，六行：性格、三观成熟度、当前状态、习惯计数、兴趣占比、最近姿态、注入字符数/上限、红线。
+
+数据单独请求 `/cognition`：拉不到时面板照常显示，不整体报错。
+
+### 64.3 边界
+
+- `/cognition` 是只读路由，不触发迁移或日更
+- 注入统计用 `renderLayers` 现算，不落盘（口径与真实注入一致）
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 9 migrate + 6 e2e + 4 wiring + 26 feedback + 19 method + 16 reflection**，exit 0。
