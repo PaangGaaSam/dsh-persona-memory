@@ -2003,3 +2003,19 @@ R4 复检结论是「能收口，最小必修集为空」，但建议在标签�
 新增测试：pending 跳过、prune 生效（条目改成不命中后旧标签被清）。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 5 wiring + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 66. v0.8.6：R5 复检后的三条口径修复
+
+复检结论：R5 没有 BLOCKER / MAJOR（空安装、六个文件损坏、客户端拉取失败、XSS 全部通过），6 条 MINOR。先修其中三条「会显示错信息」的：
+
+| 问题 | 修法 |
+|---|---|
+| `truncated` 用 `used >= budget`，关闭注入（budget=0）时误报「已接近上限」 | `budget=0` 特判为 `disabled`；新增 `ratio`；`truncated` 只在 `budget>0 && used>=budget` 时成立 |
+| 面板的注入数字被当成「下一轮实际注入量」 | 标 `baseline: true`，文案改成「基准 X/Y 字符（不含本轮姿态与项目）」 |
+| 红线取 `DEFAULTS.redLine.text`，不读文件 | 优先读 `cognition/redline.json` 的 `text`，缺失或损坏才回退 |
+
+另外：姿态记录里 `row.posture` 缺失时显示「未知」，不再是 `undefined`。
+
+新增测试：`/cognition` 的红线必须来自文件、`budget=0` 时 `disabled:true` 且 `truncated:false`。
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 5 wiring + 26 feedback + 20 method + 16 reflection**，exit 0。
