@@ -131,6 +131,13 @@ ok('校验能抓出结构问题并给中文原因', () => {
   assert.ok(postureErrors.some((line) => line.includes('posture.default')))
   assert.ok(postureErrors.some((line) => line.includes('不是已声明的特征')))
   assert.ok(postureErrors.some((line) => line.includes('posture.reads')))
+  const badBias = JSON.parse(JSON.stringify(DEFAULTS))
+  badBias.posture.characterBias = { cautious: { defense: 99 }, caution: { defense: 'a lot' } }
+  badBias.thresholds.valuesMaturity = 'twelve'
+  const biasErrors = validateDefaults(badBias)
+  assert.ok(biasErrors.some((line) => line.includes('characterBias.cautious')), '种子名写错必须报')
+  assert.ok(biasErrors.some((line) => line.includes('必须是数字')))
+  assert.ok(biasErrors.some((line) => line.includes('valuesMaturity')))
 })
 
 ok('/new 语义写死在出厂设置里：留红线与身份', () => {

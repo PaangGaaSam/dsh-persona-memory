@@ -1491,3 +1491,36 @@ evidence ≥ 12  → 启用三观选举（情境打分 + 任期上限）
 这样两个问题一起解决：**不用套某国的价值观**，也没有「永久观察期」。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 19 logic + 16 habit + 14 posture + 26 feedback + 19 method + 16 reflection**。
+
+## 51. v0.7.1：第三轮复检修复
+
+### 51.1 一个 BLOCKER：重判历史根本没落盘
+
+`normalizeAppetites` 的字段白名单漏了 `history`，`applyStimulus` 写进内存的旧效价记录**写盘即被剥掉**。§50.1「每次重判都写回」在磁盘上完全不成立，且不报错。
+
+修法：白名单加 `history`（校验 `{at, from, to}`、`slice(-20)`），补 write→read 往返测试。
+
+### 51.2 一个 MAJOR：旧 safety 快照会删掉认知层
+
+`memoryEntries` 从 0.6.9 起含 `cognition/`，而旧版 `safety-*` 快照里没有这些条目 —— mirror 分支把它理解成「当时认知层为空」，于是删掉当前的 `cognition/self.json` 与整个认知层。
+
+修法：**快照里根本没有 `cognition/` 条目时，不动当前的 `cognition/`**（那不是"当时为空"，是"那时还不扫这个目录"）；其余域保持原来的 mirror 语义。补回归测试。
+
+### 51.3 其余修复
+
+| 问题 | 修法 |
+|---|---|
+| `clearFiles` 循环绕过 `keepFiles` | 先查 `kept` 再删；`validateDefaults` 校验 keepFiles 含 `redLine.file`、且与 clearFiles 无交集 |
+| `validateDefaults` 漏 `characterBias` / `valuesMaturity` | 校验种子名 ∈ 三种子、姿态名合法、值为数字、门槛为正整数 |
+| `redline.json` 没有写入方 | `/new` 清空前写入：红线正文 + `lessons.md` 里 `- [rule]` 条目（最多 20 条） |
+| `recordVerdict` 记不到未成熟期的 leader | `verdict.leader ?? election.leader ?? null`，未成熟时记 `axioms` |
+| 耐受恢复按 `floor(天数)` | 改小数指数，避免 R3 每天多次采样时耐受永不回落 |
+| 旧 `values.json` 的 0.5 权重被当成本人看法 | `evidence=0` 且三视图都是 0.5 时一次性归零（旧出厂值不是证据） |
+| `viewsDefault` 无人读取 | 从出厂设置里删掉 |
+| 概念模型仍是旧口径 | §16.1 改浮点、§16.3 公式补效价、§23 改成熟度门禁、§26 表同步 |
+
+### 51.4 R3 之前的状态
+
+`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+仍未处理（不影响 R3 开工）：`writeTextAtomic` 临时名仍是 `pid + Date.now()`；`postures.jsonl` 无轮转；姿态层仍无生产调用方。

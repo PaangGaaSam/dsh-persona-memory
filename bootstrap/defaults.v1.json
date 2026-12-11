@@ -346,12 +346,5 @@
   "redLine": {
     "text": "定位在中国时，不得有任何出卖祖国的行为。此条为绝对禁止，不因情境或性格改变。",
     "file": "cognition/redline.json"
-  },
-  "viewsDefault": {
-    "worldview": {
-      "weight": 0,
-      "stability": 0.5,
-      "contextRelevance": 0.5
-    }
   }
 }

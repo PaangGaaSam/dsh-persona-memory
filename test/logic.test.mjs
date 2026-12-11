@@ -241,6 +241,32 @@ ok('/new：认知层被清掉的文件必须能通过快照找回', () => {
   assert.ok(fs.existsSync(path.join(cog, 'facts.jsonl')), '快照必须能把 facts 换回来')
 })
 
+ok('/new：旧 safety 快照没有 cognition 时，恢复不能删掉当前认知层', () => {
+  const dir = temp()
+  const cog = path.join(dir, 'cognition')
+  fs.mkdirSync(cog, { recursive: true })
+  fs.writeFileSync(path.join(cog, 'self.json'), 'self', 'utf8')
+  fs.writeFileSync(path.join(cog, 'values.json'), 'v', 'utf8')
+  const safety = path.join(dir, 'backups', 'safety-20260101-000000')
+  fs.mkdirSync(safety, { recursive: true })
+  fs.writeFileSync(path.join(safety, 'profile.md'), 'p', 'utf8')
+  const result = restoreSnapshot({ root: dir }, 'safety-20260101-000000')
+  assert.deepStrictEqual(result.removed, [], '旧快照不该删当前认知层')
+  assert.ok(fs.existsSync(path.join(cog, 'self.json')), '身份不能被删')
+})
+
+ok('/new：红线落盘，keepFiles 优先于 clearFiles', () => {
+  const dir = temp()
+  fs.writeFileSync(path.join(dir, 'lessons.md'), '- [rule] 先查证据\n', 'utf8')
+  fs.writeFileSync(path.join(dir, 'profile.md'), 'p', 'utf8')
+  const custom = JSON.parse(JSON.stringify(DEFAULTS))
+  custom.newSemantics.clearFiles.push('cognition/redline.json')
+  resetMemory({ root: dir }, custom)
+  const redline = path.join(dir, 'cognition', 'redline.json')
+  assert.ok(fs.existsSync(redline), 'keepFiles 里的文件不能被 clearFiles 删掉')
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(redline, 'utf8')).preservedRules, ['- [rule] 先查证据'])
+})
+
 ok('打包：bootstrap 必须进发布包，否则安装后读不到出厂设置', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('bootstrap'), 'package.json files 必须包含 bootstrap')

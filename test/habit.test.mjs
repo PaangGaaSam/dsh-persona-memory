@@ -79,6 +79,20 @@ ok('奖惩：效价是浮点，0 表示无感，重判要能写回并留历史',
   assert.strictEqual(entry.history.length, 1, '旧判定要留在历史里')
 })
 
+ok('奖惩：重判历史必须落盘（write→read 往返）', () => {
+  const dir = temp()
+  const appetites = defaultAppetites()
+  applyStimulus(appetites, { category: '好事', valence: 0.6 })
+  applyStimulus(appetites, { category: '好事', valence: -0.4 })
+  assert.strictEqual(writeAppetites(dir, appetites), true)
+  const back = readAppetites(dir)
+  const entry = back.categories.find((item) => item.category === '好事')
+  assert.strictEqual(entry.history.length, 1, '历史不能写盘就丢')
+  assert.strictEqual(entry.history[0].from, 0.6)
+  assert.strictEqual(entry.history[0].to, -0.4)
+  assert.strictEqual(entry.valence, -0.4)
+})
+
 ok('奖惩：耐受按天恢复，恢复后效用回升', () => {
   const appetites = defaultAppetites()
   applyStimulus(appetites, { category: '被信任' })
