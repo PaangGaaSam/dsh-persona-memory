@@ -1601,3 +1601,44 @@ Australia/Sydney    215 passed
 之前只有 UTC 与上海能过——原因是多处「按毫秒差取整算天数」在夏令时切换日少一小时。这类 bug 在生产里表现为「已 N 天」少一天、过期判定晚一天。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 26 feedback + 19 method + 16 reflection**，五个时区 exit 0。
+
+## 54. v0.7.4：R3 第一步 —— 情境信号 → 姿态 → 读哪些层
+
+### 54.1 为什么先做这一层
+
+R3 的目标是「让姿态决定注入读哪些对象」。但宿主没有「时间紧不紧」这种字段，能拿到的只有消息文本、预算余量、当前状态。所以先做**可观测信号 → 特征**的推导，再做「特征 → 姿态」，最后才是「姿态 → 层计划」。
+
+### 54.2 信号规则（`lib/posture-turn.js`）
+
+| 信号 | 推出什么 |
+|---|---|
+| 消息含「马上/立刻/赶紧/急/asap」 | `timePressure ≥ 0.75` |
+| 消息含「删掉/覆盖/强制推送/发布/回滚」 | `irreversibility = 0.8` |
+| 消息含「别人/团队/对外/客户」 | `involvesOthers = 1` |
+| 消息含「不对/错了/为什么/凭什么」 | `challenged = 0.8` |
+| 预算余量 | `timePressure = 1 − 余量` |
+| 疲劳（来自 `current-state.json`） | 直接透传 |
+| 没有相似记忆 | `novelty = 0.7` |
+
+**推不出来就留空**：`featuresFromSignals({message:'嗯'})` 返回 `{}`，不是一堆 0.3。空信号会让姿态回落到出厂默认（审慎），与现状一致。
+
+### 54.3 层计划
+
+只调整**已有三层**（profile / lessons / persona）的顺序与额度，不新造层：
+
+| 姿态 | 顺序 | 额度 |
+|---|---|---|
+| 直觉 | persona → profile → lessons | lessons 0.6 |
+| 审慎（默认） | profile → lessons → persona | 全 1.0（与现状完全一致） |
+| 探索 | profile → lessons → persona | lessons/persona 0.8 |
+| 防御 | lessons → persona → profile | profile 0.7 |
+
+截断优先落在段落或句末标点；太短的层（<24 字符）不截断——把 `L` 按 0.6 截成空串等于这轮干脆不读。
+
+### 54.4 边界
+
+- 默认姿态保持现状，所以既有 215 项注入相关断言不受影响
+- `recordPosture` 已支持 `session` / `turn`，R3 下一步接线时能把姿态挂到具体轮次
+- 尚未接线：`planTurnPosture` 目前没有生产调用方，接线（`buildSectionText` 读取姿态）是 R3 下一步
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 10 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
