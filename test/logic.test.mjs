@@ -34,7 +34,7 @@ import {
   writeCurrentState,
 } from '../lib/current-state.js'
 import { DEFAULTS, deriveCharacter } from '../lib/defaults.js'
-import { resetMemory, restoreSnapshot } from '../lib/reset.js'
+import { clearMemory, resetMemory, restoreSnapshot } from '../lib/reset.js'
 import { defaultValues as emptyValues } from '../lib/values.js'
 
 let passed = 0
@@ -261,7 +261,8 @@ ok('/new：红线落盘，keepFiles 优先于 clearFiles', () => {
   fs.writeFileSync(path.join(dir, 'profile.md'), 'p', 'utf8')
   const custom = JSON.parse(JSON.stringify(DEFAULTS))
   custom.newSemantics.clearFiles.push('cognition/redline.json')
-  resetMemory({ root: dir }, custom)
+  // 直接调 clearMemory：resetMemory 的第二参数是 options，defaults 要从里面传
+  clearMemory({ root: dir }, custom)
   const redline = path.join(dir, 'cognition', 'redline.json')
   assert.ok(fs.existsSync(redline), 'keepFiles 里的文件不能被 clearFiles 删掉')
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(redline, 'utf8')).preservedRules, ['- [rule] 先查证据'])

@@ -4309,7 +4309,8 @@ ok('facts: confirming a hand-edited row without a [确认] tag still refreshes i
 
 ok('facts: exactly 180 days without a confirmation counts as possibly stale', () => {
   assert.strictEqual(FACT_STALE_DAYS, 180, 'the threshold the wording and the tests both assume')
-  const days = (a, b) => (Date.parse(`${b}T00:00:00`) - Date.parse(`${a}T00:00:00`)) / 86400000
+  // 按 UTC 日号算：本地时间戳在夏令时区间里会差出一个小时，这条断言就会随机器时区漂移
+  const days = (a, b) => (Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000
   assert.strictEqual(days('2026-05-16', '2026-11-12'), 180)
   const old = addManualFact(emptyFacts(), { text: '端口是 65100。' }, { date: '2026-05-16' }).text
   assert.ok(searchFacts(old, { query: '端口', today: '2026-11-12' }).text.includes('[可能过期]'))
@@ -4713,7 +4714,8 @@ ok('facts forgetting: hits are logged to the sidecar and 90 stale days retire on
   const found = searchFacts(auto.text, { query: '端口', today: '2026-10-25' })
   assert.strictEqual(found.hits, 1)
   assert.deepStrictEqual(found.ids, ['fact-1'])
-  for (const id of found.ids) appendHit(paths, id, '端口', new Date('2026-10-25T09:00:00+08:00'))
+  // 用本地时间构造：appendHit 按本地时区记"哪一天"，写死 +08:00 在别的时区会变成前一天
+  for (const id of found.ids) appendHit(paths, id, '端口', new Date(2026, 9, 25, 9, 0, 0))
   const hits = readHits(paths)
   assert.strictEqual(hits.get('fact-1').count, 1)
   assert.strictEqual(hits.get('fact-1').lastDay, '2026-10-25')
@@ -4760,12 +4762,12 @@ ok('changes log: one write plus one retirement reads back newest-first with a su
   appendChange(paths, {
     layer: 'facts', action: 'add', id: 'fact-1', text: '端口是 65100。', note: '自动写入',
     anchor: { date: '2026-12-07', session: 'session-aaaa1111', note: '用户说的' },
-    at: '2026-12-07T02:00:00.000Z',
+    at: new Date(2026, 11, 7, 2, 0, 0),
   })
   appendChange(paths, {
     layer: 'facts', action: 'archive', id: 'fact-2', text: '旧事实。', note: '90 天未命中',
     anchor: { date: '2026-12-07', session: '', note: '' },
-    at: '2026-12-07T03:00:00.000Z',
+    at: new Date(2026, 11, 7, 3, 0, 0),
   })
   const file = path.join(root, 'logs', 'changes-2026-12-07.jsonl')
   assert.strictEqual(fs.readFileSync(file, 'utf8').trim().split('\n').length, 2)

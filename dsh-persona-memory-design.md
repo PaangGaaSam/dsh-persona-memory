@@ -1558,3 +1558,46 @@ evidence ≥ 12  → 启用三观选举（情境打分 + 任期上限）
 现在 `PENDING` 里登记着四项：冲击评分、冷启动、自发环节、目标/意义权重——**配置在、代码未实现**，这四项目前是公开声明，不是隐形债务。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 7 alignment + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 53. v0.7.3：第四轮复检与收口
+
+### 53.1 一个 BLOCKER
+
+**第二次 `/new` 会丢新铁律。** 红线写入原来只在 `redline.json` 不存在时执行；第二次 `/new` 保留旧文件、删掉 `lessons.md`，此后新增的 `- [rule]` 永远存不下来。
+
+修法：每次 `/new` 都合并——读已有 `redline.json`、扫当前 `lessons.md`、去重取前 20 条，`text` 以已有文件为准（用户可能改过）。实测两次 `/new` 后两条铁律都在。
+
+### 53.2 一个隐藏的 TDZ
+
+`clearMemory` 里复制出了一份重复的 `clearFiles` 循环，前一份在 `const cleared` 之前调用 `cleared.push`——一旦执行就抛 `ReferenceError`。出厂配置下该分支不可达，所以全绿测试没发现。
+
+修法：删掉重复循环，`cleared` 只声明一次。
+
+### 53.3 其余修复
+
+| 问题 | 修法 |
+|---|---|
+| `resetMemory` 不透传 defaults，`keepFiles` 优先级测试实际没测到 | 透传 `options.defaults`；测试直接调 `clearMemory(paths, custom)` |
+| `daysBetween` 用本地时间戳，DST 下 90 天算成 89 天 | `lessons.js` / `facts.js` / `profile.js` / `client.js` 全部改成 UTC 日号相减 |
+| 公理只校验非空数组 | 校验每条 `{id,text}`、id 唯一非空、text 非空；`values.js` 对坏数据不崩 |
+| 概念模型 §16.1 的 JSON 形状与代码不符 | 改成 `categories` / `lastAt` / `recoveryPerDay` / `history` / `tendencies` |
+| 对齐检查会被注释和解构绕过 | 去注释后匹配；支持 `const { x } = DEFAULTS`；新增"假配置必须被抓"自检 |
+| 红线写入绕过 `assertInside` | 写前校验 |
+| 姿态记录缺会话/轮次 | 加可选 `session` / `turn`（R3 用） |
+
+### 53.4 时区无关性
+
+五个时区跑全套测试全部通过：
+
+```
+Asia/Shanghai       215 passed
+UTC                 215 passed
+Europe/Berlin       215 passed
+America/New_York    215 passed
+America/Los_Angeles 215 passed
+Australia/Sydney    215 passed
+```
+
+之前只有 UTC 与上海能过——原因是多处「按毫秒差取整算天数」在夏令时切换日少一小时。这类 bug 在生产里表现为「已 N 天」少一天、过期判定晚一天。
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 26 feedback + 19 method + 16 reflection**，五个时区 exit 0。

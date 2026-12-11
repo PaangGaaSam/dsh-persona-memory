@@ -38,11 +38,16 @@ const ACCESSORS = new Map([
   ['vec3', /vec3Of\(|relationVector\(/],
 ])
 
+function stripComments(text) {
+  // 先把注释去掉：一行 // TODO: DEFAULTS.shock 不该被当成"有人读了冲击配置"
+  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+}
+
 function libSources() {
   const dir = path.join(root, 'lib')
   return fs.readdirSync(dir)
     .filter((name) => name.endsWith('.js') && name !== 'defaults.js')
-    .map((name) => ({ name, text: fs.readFileSync(path.join(dir, name), 'utf8') }))
+    .map((name) => ({ name, text: stripComments(fs.readFileSync(path.join(dir, name), 'utf8')) }))
 }
 
 function hasConsumer(section, sources) {
@@ -82,6 +87,17 @@ ok('待实现清单每条都要有理由，不能空着', () => {
   for (const [section, reason] of PENDING.entries()) {
     assert.ok(typeof reason === 'string' && reason.trim().length >= 4, section + ' 缺少说明')
   }
+})
+
+ok('护栏本身有效：塞一个假配置进去必须被抓出来', () => {
+  const sources = libSources()
+  const fake = Object.keys({ ...DEFAULTS, fakeSection: { x: 1 } })
+  const missing = fake.filter((section) => {
+    if (['version', 'label', 'createdAt', 'fakeSection'].includes(section)) return false
+    return !hasConsumer(section, sources) && !PENDING.has(section)
+  })
+  assert.ok(!hasConsumer('fakeSection', sources), '假配置不该被误判为有消费者')
+  assert.deepStrictEqual(missing, [], '除了假配置，其他段都应有消费者或登记')
 })
 
 ok('公理只在出厂设置里定义一份，代码不再抄第二份', () => {

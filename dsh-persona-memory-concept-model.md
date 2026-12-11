@@ -496,14 +496,16 @@
 // cognition/appetites.json
 {
   "version": 1,
-  "appetites": [
-    { "id": "ap-1", "category": "被信任",
+  "tendencies": { "decision": 0.5, "execution": 0.5, "review": 0.5, "summarize": 0.5, "merge": 0.5, "drive": 0.5 },
+  "categories": [
+    { "category": "被信任",
       "valence": 0.7,
       "sensitivity": 0.8,
       "tolerance": 2.4,
       "recoveryPerDay": 0.15,
-      "last_at": "2026-12-11T11:00:00+08:00",
-      "refs": ["fact-21", "corr-3"]
+      "lastAt": "2026-12-11T11:00:00+08:00",
+      "refs": ["fact-21", "corr-3"],
+      "history": [{ "at": "2026-12-10T09:00:00+08:00", "from": 0.3, "to": 0.7 }]
     }
   ]
 }
