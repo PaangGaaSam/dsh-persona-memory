@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DEFAULTS } from '../lib/defaults.js'
 import { recordPosture, readPostures } from '../lib/posture.js'
+import { orderLayersByPosture } from '../lib/inject.js'
 import {
   LAYER_PLANS,
   applyPostureToLayers,
@@ -57,7 +58,7 @@ ok('姿态选择：没有信号时回出厂默认，与现状一致', () => {
 
 ok('层计划：审慎保持现状，其他姿态只调顺序与上限', () => {
   const deliberate = planForPosture('deliberate')
-  assert.deepStrictEqual(deliberate.order, ['profile', 'lessons', 'persona'])
+  assert.deepStrictEqual(deliberate.order, ['lessons', 'profile', 'persona'], '默认姿态必须保持接线前的顺序')
   assert.deepStrictEqual(deliberate.caps, { profile: 1, lessons: 1, persona: 1 })
   assert.deepStrictEqual(planForPosture('intuition').order[0], 'persona')
   assert.deepStrictEqual(planForPosture('defense').order[0], 'lessons')
@@ -98,6 +99,30 @@ ok('计划里带的读清单来自出厂配置，不是写死的', () => {
   const plan = planTurnPosture({ message: '删掉' })
   const expected = DEFAULTS.posture.reads[plan.posture]
   assert.deepStrictEqual(plan.reads, expected)
+})
+
+ok('接线：默认姿态保持 教训 → 项目 → 画像 → 人格', () => {
+  const { parts } = orderLayersByPosture({ lessons: 'L', project: 'PJ', profile: 'PR', persona: 'PE' }, 'deliberate')
+  assert.deepStrictEqual(parts, ['L', 'PJ', 'PR', 'PE'])
+})
+
+ok('接线：直觉姿态把人格提到最前，教训被压缩', () => {
+  const lessons = '教训。'.repeat(30)
+  const { parts } = orderLayersByPosture({ lessons, project: '', profile: '画像', persona: '人格' }, 'intuition')
+  assert.strictEqual(parts[0], '人格', '直觉先读人格')
+  assert.ok(parts[1].length < lessons.length, '教训这一层要被压缩')
+})
+
+ok('接线：防御姿态先读教训，画像让位', () => {
+  const profile = '画像内容。'.repeat(30)
+  const { parts } = orderLayersByPosture({ lessons: 'L', project: '', profile, persona: 'P' }, 'defense')
+  assert.strictEqual(parts[0], 'L')
+  assert.ok(parts[1].length <= profile.length, '画像不该比原样更长')
+})
+
+ok('接线：空层不产生空段落', () => {
+  const { parts } = orderLayersByPosture({ lessons: '', project: '', profile: '', persona: '' }, 'deliberate')
+  assert.deepStrictEqual(parts, [])
 })
 
 await Promise.resolve()

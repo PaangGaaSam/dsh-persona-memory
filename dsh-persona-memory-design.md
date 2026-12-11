@@ -1642,3 +1642,37 @@ R3 的目标是「让姿态决定注入读哪些对象」。但宿主没有「�
 - 尚未接线：`planTurnPosture` 目前没有生产调用方，接线（`buildSectionText` 读取姿态）是 R3 下一步
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 10 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 55. v0.7.5：R3 接线 —— 姿态真的影响注入
+
+### 55.1 接进来的两步
+
+```
+buildSectionText(paths, config, { message, session, turn })
+  → planTurnPosture({ message, budgetRatio })      选出姿态
+  → orderLayersByPosture(rendered, posture)        按姿态裁剪与排序
+  → recordPosture(root, { posture, session, turn }) 记录这一轮用了哪个姿态
+```
+
+### 55.2 三条边界（都是踩出来的）
+
+1. **没有消息就不应用姿态**：`buildSectionText` 也被面板与测试调用，不带轮次上下文。原来按预算余量推 `timePressure`，结果 16 条画像把预算用到九成时，被误判成「时间紧」，悄悄把注入顺序改掉——既有断言当场失败。现在没有 `message` 一律按出厂默认（审慎），一行不动。
+2. **默认姿态必须与接线前逐字节一致**：`deliberate` 的顺序就是原来的 `教训 → 项目 → 画像 → 人格`，额度全 1.0。
+3. **空层不产生空段落**：`parts` 只收非空文本，避免注入里出现连续空行。
+
+### 55.3 四种姿态的实际效果
+
+| 姿态 | 顺序 | 额度 |
+|---|---|---|
+| 直觉 | 人格 → 画像 → 教训 | 教训 ×0.6 |
+| 审慎（默认） | 教训 → 项目 → 画像 → 人格 | 全 1.0 |
+| 探索 | 画像 → 教训 → 项目 → 人格 | 教训、人格 ×0.8 |
+| 防御 | 教训 → 项目 → 人格 → 画像 | 画像 ×0.7 |
+
+项目段固定跟在教训之后：它是「当前项目」的事实，不该因为这一轮姿态被丢掉。
+
+### 55.4 记录
+
+真实轮次（带 `message`）才写 `cognition/postures.jsonl`，一行一轮，带 `session` / `turn` / 特征 / 读清单 / 理由。写失败只记日志，不影响注入。
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 14 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
