@@ -13,6 +13,7 @@ import './defaults.test.mjs'
 import './logic.test.mjs'
 import './habit.test.mjs'
 import './posture.test.mjs'
+import './alignment.test.mjs'
 import './feedback.test.mjs'
 // P2b-2：复盘生成（纠正 → 事实 + 复盘）的测试单独一个文件，但仍在同一个入口跑。
 import './reflection.test.mjs'
