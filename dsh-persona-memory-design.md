@@ -1389,3 +1389,38 @@ agent 那版拿「文件里的 `status`」当变化判据，但 `status` 是写�
 6. 选举「首任观察」按每个 leader 的第一任期算，情境交替时会永久观察
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 13 logic + 14 habit + 26 feedback + 19 method + 16 reflection**（exit 0）。
+
+## 48. v0.6.8：R2 —— 取用姿态
+
+### 48.1 一句话
+
+姿态是「这一轮怎么用对象」，不是「先想好计划再执行」。它由情境特征加权打分选出，性格通过偏置推一把，不写 if 链。
+
+### 48.2 结构
+
+```
+特征（0..1）：时间压力 / 不可逆 / 牵涉他人 / 新鲜度 / 被质疑 / 疲劳
+   ↓ 权重 × 特征，再加 性格偏置
+四种姿态：直觉 / 审慎 / 探索 / 防御
+   ↓ reads 清单
+决定这一轮读哪些对象（R3 用）
+   ↓
+写一行 postures.jsonl（时间、姿态、特征、读了什么、结果）
+```
+
+权重、特征、读取清单全部在 `defaults.posture` 里，不在代码里写死。
+
+### 48.3 两条设计决定
+
+1. **没有情境特征就回出厂默认**：否则光靠性格偏置会永远偏向某个姿态（例如直觉），把 `default: deliberate` 架空。判定用「特征之和 > 0」。
+2. **性格只做偏置，不直接决定**：`caution` 推审慎/防御、`speed` 推直觉，结论仍是打分排序，不是查表。
+
+### 48.4 记录
+
+`cognition/postures.jsonl` 追加写，逐行 JSON；坏行跳过，不让一条截断毁掉整段历史。记录含 `features` / `reads` / `outcome`，后续复盘要拿它对照「哪种姿态在什么情境下更有效」。
+
+### 48.5 一个测试暴露的问题
+
+`choosePosture` 吃的是性格**参数**（`{caution, exploration, speed}`），不是 `deriveCharacter` 的派生结果——派生结果里没有这三个种子，传进去会全部按 0.5 算，性格偏置静默失效。测试里专门写明了这一点。
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 13 logic + 14 habit + 13 posture + 26 feedback + 19 method + 16 reflection**。

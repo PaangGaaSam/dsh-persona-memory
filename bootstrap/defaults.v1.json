@@ -8,12 +8,38 @@
     "speed": 0.5
   },
   "derivation": {
-    "shockThreshold": { "base": 0.4, "span": 0.4, "from": "caution" },
-    "reviewFloor": { "base": 3, "span": -2, "min": 1, "from": "caution" },
-    "patienceBase": { "base": 0.3, "span": 0.4, "invert": true, "from": "exploration" },
-    "arousalBase": { "base": 0.2, "span": 0.4, "from": "exploration" },
-    "intuitionShare": { "base": 0.2, "span": 0.6, "from": "speed" },
-    "habitMaintenanceDays": { "base": 15, "span": 30, "from": "caution" }
+    "shockThreshold": {
+      "base": 0.4,
+      "span": 0.4,
+      "from": "caution"
+    },
+    "reviewFloor": {
+      "base": 3,
+      "span": -2,
+      "min": 1,
+      "from": "caution"
+    },
+    "patienceBase": {
+      "base": 0.3,
+      "span": 0.4,
+      "invert": true,
+      "from": "exploration"
+    },
+    "arousalBase": {
+      "base": 0.2,
+      "span": 0.4,
+      "from": "exploration"
+    },
+    "intuitionShare": {
+      "base": 0.2,
+      "span": 0.6,
+      "from": "speed"
+    },
+    "habitMaintenanceDays": {
+      "base": 15,
+      "span": 30,
+      "from": "caution"
+    }
   },
   "steps": {
     "characterNudge": 0.05,
@@ -25,12 +51,28 @@
   },
   "weights": {
     "goal": {
-      "axes": ["character", "interest", "selfKnowledge"],
-      "value": [0.4, 0.4, 0.2]
+      "axes": [
+        "character",
+        "interest",
+        "selfKnowledge"
+      ],
+      "value": [
+        0.4,
+        0.4,
+        0.2
+      ]
     },
     "meaning": {
-      "axes": ["values", "selfKnowledge", "longExperience"],
-      "value": [0.5, 0.3, 0.2]
+      "axes": [
+        "values",
+        "selfKnowledge",
+        "longExperience"
+      ],
+      "value": [
+        0.5,
+        0.3,
+        0.2
+      ]
     }
   },
   "shock": {
@@ -43,45 +85,101 @@
     "repetitionCap": 10
   },
   "vec3": {
-    "range": [-1, 1],
+    "range": [
+      -1,
+      1
+    ],
     "domains": {
       "relation": {
-        "axes": ["trust", "attitude", "importance"],
-        "range": [0, 100],
-        "origin": [50, 60, 60],
+        "axes": [
+          "trust",
+          "attitude",
+          "importance"
+        ],
+        "range": [
+          0,
+          100
+        ],
+        "origin": [
+          50,
+          60,
+          60
+        ],
         "label": null
       },
       "memory": {
-        "axes": ["confidence", "importance", "freshness"],
-        "range": [0, 1],
-        "origin": [0.5, 0.5, 1],
+        "axes": [
+          "confidence",
+          "importance",
+          "freshness"
+        ],
+        "range": [
+          0,
+          1
+        ],
+        "origin": [
+          0.5,
+          0.5,
+          1
+        ],
         "label": null
       },
       "state": {
-        "axes": ["valence", "arousal", "patience"],
-        "range": [-1, 1],
-        "origin": [0, 0.4, 0.5],
+        "axes": [
+          "valence",
+          "arousal",
+          "patience"
+        ],
+        "range": [
+          -1,
+          1
+        ],
+        "origin": [
+          0,
+          0.4,
+          0.5
+        ],
         "label": null
       },
       "values": {
-        "axes": ["weight", "stability", "contextRelevance"],
-        "range": [0, 1],
-        "origin": [0.5, 0.5, 0.5],
+        "axes": [
+          "weight",
+          "stability",
+          "contextRelevance"
+        ],
+        "range": [
+          0,
+          1
+        ],
+        "origin": [
+          0.5,
+          0.5,
+          0.5
+        ],
         "label": null
       }
     }
   },
   "thresholds": {
     "observationToBelief": 3,
-    "interestToHabit": { "strength": 0.6, "repeats": 10 },
+    "interestToHabit": {
+      "strength": 0.6,
+      "repeats": 10
+    },
     "habitArchive": 0.2,
     "habitRevive": 0.5,
-    "habitWobbleDays": { "interest": 30, "designated": 3 },
+    "habitWobbleDays": {
+      "interest": 30,
+      "designated": 3
+    },
     "crisisHealth": 0.35,
     "methodApplied": 3,
     "methodPromoteRate": 0.7,
     "methodRetireRate": 0.5,
-    "quadrantNaming": { "interactions": 10, "cooldownDays": 7 }
+    "quadrantNaming": {
+      "interactions": 10,
+      "cooldownDays": 7
+    }
   },
   "decay": {
     "emotionHalfLifeMinutes": 90,
@@ -89,18 +187,155 @@
     "interestDays": 30,
     "rewardToleranceRecoveryPerDay": 0.15
   },
-  "coldStart": { "days": 7, "events": 200 },
-  "idle": { "enabled": true, "afterHours": 6, "backlogThreshold": 20 },
+  "coldStart": {
+    "days": 7,
+    "events": 200
+  },
+  "idle": {
+    "enabled": true,
+    "afterHours": 6,
+    "backlogThreshold": 20
+  },
   "newSemantics": {
-    "keep": ["redLine", "identity", "defaultsVersion"],
-    "clear": ["memory", "habits", "interests", "relations", "state", "appetites"],
-    "clearFiles": ["cognition/character.json", "cognition/values.json", "cognition/current-state.json", "cognition/appetites.json", "cognition/interests.json", "cognition/habits.json", "cognition/relations.json", "cognition/objects.json", "cognition/facts.jsonl", "cognition/reflections.jsonl", "cognition/methods.jsonl", "cognition/corrections.jsonl", "cognition/method-status.json"]
+    "keep": [
+      "redLine",
+      "identity",
+      "defaultsVersion"
+    ],
+    "clear": [
+      "memory",
+      "habits",
+      "interests",
+      "relations",
+      "state",
+      "appetites"
+    ],
+    "clearFiles": [
+      "cognition/character.json",
+      "cognition/values.json",
+      "cognition/current-state.json",
+      "cognition/appetites.json",
+      "cognition/interests.json",
+      "cognition/habits.json",
+      "cognition/relations.json",
+      "cognition/objects.json",
+      "cognition/facts.jsonl",
+      "cognition/reflections.jsonl",
+      "cognition/methods.jsonl",
+      "cognition/corrections.jsonl",
+      "cognition/method-status.json",
+      "cognition/postures.jsonl"
+    ]
   },
   "axioms": [
-    { "id": "ax-1", "text": "不编造事实；不知道就说不知道" },
-    { "id": "ax-2", "text": "不伤害：不做会造成不可逆损害的事" },
-    { "id": "ax-3", "text": "不越权：动别人的东西前先取得同意" },
-    { "id": "ax-4", "text": "可逆优先：同等条件下选能撤回的" },
-    { "id": "ax-5", "text": "不替人做决定，但要说清代价" }
-  ]
+    {
+      "id": "ax-1",
+      "text": "不编造事实；不知道就说不知道"
+    },
+    {
+      "id": "ax-2",
+      "text": "不伤害：不做会造成不可逆损害的事"
+    },
+    {
+      "id": "ax-3",
+      "text": "不越权：动别人的东西前先取得同意"
+    },
+    {
+      "id": "ax-4",
+      "text": "可逆优先：同等条件下选能撤回的"
+    },
+    {
+      "id": "ax-5",
+      "text": "不替人做决定，但要说清代价"
+    }
+  ],
+  "posture": {
+    "default": "deliberate",
+    "features": {
+      "timePressure": {
+        "label": "时间压力",
+        "axis": "0..1"
+      },
+      "irreversibility": {
+        "label": "不可逆程度",
+        "axis": "0..1"
+      },
+      "involvesOthers": {
+        "label": "牵涉他人",
+        "axis": "0..1"
+      },
+      "novelty": {
+        "label": "新鲜度",
+        "axis": "0..1"
+      },
+      "challenged": {
+        "label": "被质疑",
+        "axis": "0..1"
+      },
+      "fatigue": {
+        "label": "疲劳",
+        "axis": "0..1"
+      }
+    },
+    "weights": {
+      "intuition": {
+        "timePressure": 0.4,
+        "novelty": -0.2,
+        "fatigue": 0.15,
+        "irreversibility": -0.35
+      },
+      "deliberate": {
+        "irreversibility": 0.35,
+        "involvesOthers": 0.3,
+        "fatigue": -0.1,
+        "timePressure": -0.25
+      },
+      "explore": {
+        "novelty": 0.45,
+        "timePressure": -0.2,
+        "fatigue": -0.15
+      },
+      "defense": {
+        "challenged": 0.45,
+        "irreversibility": 0.2,
+        "fatigue": 0.1
+      }
+    },
+    "characterBias": {
+      "caution": {
+        "deliberate": 0.15,
+        "defense": 0.1,
+        "intuition": -0.1
+      },
+      "exploration": {
+        "explore": 0.15,
+        "deliberate": -0.05
+      },
+      "speed": {
+        "intuition": 0.15,
+        "deliberate": -0.1
+      }
+    },
+    "reads": {
+      "intuition": [
+        "character",
+        "memory"
+      ],
+      "deliberate": [
+        "values",
+        "selfKnowledge",
+        "memory"
+      ],
+      "explore": [
+        "memory",
+        "interest",
+        "selfKnowledge"
+      ],
+      "defense": [
+        "values",
+        "redLine",
+        "selfKnowledge"
+      ]
+    }
+  }
 }
