@@ -1321,3 +1321,31 @@ agent 那版拿「文件里的 `status`」当变化判据，但 `status` 是写�
 状态动力学（随机游走、半衰期）仍是 §17 待办；这批只打通写入路径：给增量、夹紧、记 driver，`/new` 时回到基线。
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 13 logic + 26 feedback + 19 method + 16 reflection**。
+
+## 46. v0.6.6：R1e/f/g —— 偏好引擎、习惯、关系 vec3
+
+### 46.1 偏好引擎与兴趣分开（R1e）
+
+`lib/appetites.js` 管两个文件：
+
+- `appetites.json`：六项行为倾向（决策/执行/复盘/总结/合并/驱动）+ 奖惩类别（效价·敏感度·耐受·恢复）
+- `interests.json`：兴趣集（可多个，各有强度，注意力份额**现算不落盘**）
+
+混在一起就分不清「我这个做事急」和「我喜欢前端」——前者是倾向，后者是对象。
+
+### 46.2 习惯（R1f）
+
+`lib/habits.js`，状态机：`stable → wobbling → archived`，归档可 `revive`。
+
+- **归档保留 `archived_strength`**，拾回从它的 50% 起算
+- **摇摆期里还在用就自动维持**（记录 `wobble_resolved_keep`）——摇摆不是必须改掉
+- **降格去向按来源分**：兴趣来的退回兴趣，指定的直接归档
+- 超过 `maintenance_days` 没用的习惯按日衰减，低于 0.2 自动归档
+
+### 46.3 关系升 vec3（R1g）
+
+存储仍是 0..100 的可读数值，**归一化只在读的时候做**：改存储格式会让历史数据全部对不上，而"怎么解释这些数"可以随版本变。
+
+新增 `relationVector()` / `relationPolicy()`，与 §28 的策略口径一致：只认符号与分数，不认名字。
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 13 logic + 13 habit + 26 feedback + 19 method + 16 reflection**。
