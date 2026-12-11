@@ -1795,3 +1795,48 @@ ctx.on('agent/created', ({ agent }) => {
 - 首轮没有上一条消息 → 按出厂默认姿态（审慎）
 
 验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 19 turn + 26 feedback + 19 method + 16 reflection**，exit 0。
+
+## 60. v0.8.0：R3 第六轮复检修复（两个行为回归）
+
+### 60.1 两个 BLOCKER（都是"测试绿着但行为错"）
+
+**① `layers.project.rows` 不存在**：实际字段是 `count`，于是 `hasMemoryMatch` 恒为 `false`（NaN 比较），每轮都带 `novelty 0.7`。
+
+**② 有记忆时也提供 `novelty 0.2`**：只要有一条消息，`provided` 非空就覆盖默认姿态。结果**从第二次装配起几乎永远选探索**，而探索姿态按比例截断会把 78 字符的 `## 我是谁` 整层丢成空——真实数据实测 1221 → 1073 字符、`PERSONA_HEADING` 消失。
+
+修法：
+- `rows` → `count`
+- `hasMemoryMatch === true` 时**不提供** novelty（有记忆不等于熟悉，不能反过来加分）
+- 截断后只剩标题时，先保第一条正文；连一条都放不下才当空层
+
+### 60.2 多 agent 串扰
+
+`[...map.values()].pop()` 取的是「最后创建的那个 agent」，不是「最近说话的」。子 agent 一创建，主 agent 的装配就开始用子 agent 的消息。
+
+修法：装配上下文里**有** `context.agent`（`dsh-agent` 的 `assembleContextFor` 源码实证），直接用 `context.agent.id` 取；取不到才退最近一条。Map 的 value 改成 `{text, at}`，不再依赖插入序。
+
+### 60.3 宿主 API 核实结论（A 部分）
+
+| 我在用的 | 文档结论 |
+|---|---|
+| `ctx.on('agent/created', ({agent}))` | **文档确认**（serial，抛错会让 agent 创建失败） |
+| `agent.ctx.effect(fn)` | **文档确认**（返回 disposer，fn 返回值是清理函数） |
+| `agent.ctx.on('agent/pre-step', (payload, next))` | **文档确认**，但第一个参数是 **payload 不是 decision** |
+| `decision.messages` | 实际是 `payload.messages`（`UserMessage[]`） |
+| 全局段拿不到 agent 身份 | **与文档相反**：`context.agent` 存在 |
+| `section.text` 每步执行 | **文档确认**（原文：once per proposed step） |
+
+### 60.4 其余修复
+
+- `agent.ctx.effect` 的 disposer 保存到插件级 Map，插件卸载时统一释放（`practices.md:19` 的要求）；加载前已存在的 agent 补装
+- `agent/created` 里 `try/catch`：记忆插件不该有能力把 agent 创建搞挂
+- `extractLastUserText` 只认 `source.kind === 'user'`，注入的 skill/reminder 不算用户发言
+- `postureInjection` 补进 `config.DEFAULTS` + `EDITABLE_KEYS` + 布尔校验（原来这个「关掉它」的开关根本不存在）
+
+### 60.5 已知限制
+
+- `session` / `turn` 在生产里仍拿不到（`AssembleContext` 没有这两个字段），姿态记录是「每步一行」而非「每轮一行」
+- `posturesTotal` 上限 500，超过后不再等于总数
+- 一轮滞后（§58）
+
+验收：`node test/run.mjs` → **215 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 26 feedback + 19 method + 16 reflection**，exit 0。

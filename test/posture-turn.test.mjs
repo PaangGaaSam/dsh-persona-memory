@@ -69,6 +69,24 @@ ok('姿态选择：急事走直觉，删除类走审慎/防御，被质疑走防
   assert.ok(['defense', 'deliberate'].includes(challenged.posture), challenged.posture)
 })
 
+ok('有记忆时不该凭空多出"新鲜"信号，中性消息要回审慎', () => {
+  const neutral = planTurnPosture({ message: '今天天气不错', hasMemoryMatch: true })
+  assert.strictEqual(neutral.posture, DEFAULTS.posture.default, '有记忆 + 中性消息 = 审慎')
+  assert.strictEqual(neutral.features.novelty, null, '有记忆不等于熟悉，不能给 novelty')
+  const fresh = planTurnPosture({ message: '今天天气不错', hasMemoryMatch: false })
+  assert.strictEqual(fresh.posture, 'explore', '记忆为空才算新鲜')
+})
+
+ok('用户消息只认 source.kind=user，注入的提醒不算', () => {
+  const decision = {
+    messages: [
+      { role: 'user', source: { kind: 'user' }, content: '真的用户说的' },
+      { role: 'user', source: { kind: 'plugin' }, content: '<system-reminder>不要乱删</system-reminder>' },
+    ],
+  }
+  assert.strictEqual(extractLastUserText(decision), '真的用户说的')
+})
+
 ok('姿态选择：没有信号时回出厂默认，与现状一致', () => {
   const quiet = planTurnPosture({ message: '嗯' })
   assert.strictEqual(quiet.posture, DEFAULTS.posture.default)
@@ -97,6 +115,11 @@ ok('层裁剪：按系数缩短，尽量切在句子边界', () => {
   assert.ok(result.layers.profile.length <= Math.ceil(profile.length * 0.8) + 1, '不能超过额度太多')
   assert.ok(result.layers.profile.endsWith('。') || result.layers.profile.endsWith('\n'), '不能从句子中间硬切')
   assert.strictEqual(result.layers.lessons, 'L', '太短的层不截断')
+  // 只剩标题时必须保住第一条正文，不能整层消失
+  const tiny = '## 我是谁\n- 我意识到先给结论更省他时间。\n'
+  const kept = applyPostureToLayers({ profile: tiny, lessons: 'L', persona: 'P' }, 'explore')
+  assert.ok(kept.layers.profile.length > 0, '短层不能截成空')
+  assert.ok(kept.layers.profile.includes('先给结论') || kept.layers.profile.startsWith('## 我是谁'), kept.layers.profile)
 })
 
 ok('层裁剪：审慎姿态不改动任何内容', () => {
