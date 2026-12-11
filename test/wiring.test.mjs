@@ -25,7 +25,8 @@ function ok(name, fn) {
 ok('生产代码不引用 legacy 目录，测试也不导旧工具', () => {
   for (const file of fs.readdirSync(path.join(here, '..', 'lib')).filter((name) => name.endsWith('.js'))) {
     const text = fs.readFileSync(path.join(here, '..', 'lib', file), 'utf8')
-    assert.ok(!/from '.*legacy\//.test(text), file + ' 不该引用 legacy')
+    // 只盯 from 会被副作用导入 / 动态导入绕过，所以直接禁止 lib 下出现 legacy/
+    assert.ok(!/legacy\//.test(text), file + ' 不该引用 legacy')
   }
   const runner = fs.readFileSync(path.join(here, 'run.mjs'), 'utf8')
   assert.ok(!/cognize\.js/.test(runner), 'run.mjs 不该再导入已下线的 cognize')

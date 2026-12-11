@@ -2086,3 +2086,22 @@ git revert <本次提交>
 - 测试 8 条，覆盖空闲判定、冷却、开关、习惯归档、耐受恢复、空目录
 
 验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 6 wiring + 8 idle + 26 feedback + 20 method + 16 reflection**，exit 0。
+
+## 69. v0.9.2：R6 复检修复
+
+### 69.1 一个 MAJOR：仓库里还有 `cognize` 的消费者
+
+`tools/p0-split-report.mjs` 仍 `import ... from '../lib/cognize.js'`，文件搬走后该脚本直接 `ERR_MODULE_NOT_FOUND`。设计 §67 的「无消费者」因此不成立。
+
+修法：改指 `../lib/legacy/cognize.js`（实测能跑，输出 302 条拆分）。它不在 npm 包里，所以不影响用户。
+
+### 69.2 其余四条
+
+| 问题 | 修法 |
+|---|---|
+| 守卫只认 `from '...legacy/`，副作用导入/动态导入绕过 | 改成禁止 `lib/*.js` 出现 `legacy/` 字样（lib 下本就不该有） |
+| §67.2 说「把 legacy 移回 lib 即可」不成立（导入是 `../`） | 改成 `git revert` 或 `git checkout <commit> -- lib/cognize.js` |
+| npm 包里含已下线的 `lib/legacy/cognize.js` | `files` 加 `!lib/legacy` |
+| 删导出后留下 3 处悬空 JSDoc | 删掉 |
+
+验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 17 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 6 wiring + 8 idle + 26 feedback + 20 method + 16 reflection**，exit 0。

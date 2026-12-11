@@ -15,7 +15,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { deriveObjects, renderSplitReport } from '../lib/cognize.js'
+import { deriveObjects, renderSplitReport } from '../lib/legacy/cognize.js'
 import { resolveDshHome } from '../lib/util.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
