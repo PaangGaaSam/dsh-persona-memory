@@ -15,6 +15,8 @@ import {
   AXIOMS,
   ELECTION,
   VIEW_KEYS,
+  arbitrate,
+  bumpEvidence,
   defaultValues,
   electLeader,
   readValues,
@@ -31,7 +33,7 @@ import {
   resetToBaseline,
   writeCurrentState,
 } from '../lib/current-state.js'
-import { deriveCharacter } from '../lib/defaults.js'
+import { DEFAULTS, deriveCharacter } from '../lib/defaults.js'
 import { resetMemory, restoreSnapshot } from '../lib/reset.js'
 import { defaultValues as emptyValues } from '../lib/values.js'
 
@@ -87,13 +89,15 @@ ok('三观：三个视图 + 五条公理，出厂齐全', () => {
   for (const item of values.axioms) assert.strictEqual(item.status, 'active')
 })
 
-ok('三观：首任 leader 只观察，不裁决', () => {
+ok('三观：未成熟由公理裁决，成熟后才选举', () => {
   const values = defaultValues()
-  const first = electLeader(values, { kind: 'fact' })
-  assert.strictEqual(first.mode, 'observe', '第一次选出来只记录')
-  assert.ok(ELECTION.observeFirstTerm)
-  const second = electLeader(values, { kind: 'fact' })
-  assert.strictEqual(second.mode, 'rule', '第二次开始真正生效')
+  const before = arbitrate(values, { kind: 'fact' })
+  assert.strictEqual(before.leader, 'axioms', '三观为空时不能替我做裁决')
+  assert.ok(before.reason.includes('未成熟'))
+  bumpEvidence(values, DEFAULTS.thresholds.valuesMaturity)
+  const after = arbitrate(values, { kind: 'fact' })
+  assert.notStrictEqual(after.leader, 'axioms')
+  assert.strictEqual(after.mode, 'rule', '成熟之后直接裁决，不再有首任观察期')
 })
 
 ok('三观：同一条连任到上限后被换掉（防独裁）', () => {

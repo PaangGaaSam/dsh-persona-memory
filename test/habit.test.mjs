@@ -65,6 +65,20 @@ ok('奖惩：效价由调用方判定，同类别反复出现会累积耐受', (
   assert.ok(punished.effect < 0, '惩罚的效用是负的')
 })
 
+ok('奖惩：效价是浮点，0 表示无感，重判要能写回并留历史', () => {
+  const appetites = defaultAppetites()
+  const neutral = applyStimulus(appetites, { category: '无感事', valence: 0 })
+  assert.strictEqual(neutral.effect, 0, '无感就是 0，不能算成奖励')
+  assert.strictEqual(appetites.categories.find((item) => item.category === '无感事').valence, 0)
+  const good = applyStimulus(appetites, { category: '好事', valence: 0.6 })
+  assert.ok(good.effect > 0 && good.effect < 0.6, '强度应被耐受与敏感度缩放')
+  const flipped = applyStimulus(appetites, { category: '好事', valence: -0.4 })
+  assert.ok(flipped.effect < 0, '重判为负之后效应必须变负')
+  const entry = appetites.categories.find((item) => item.category === '好事')
+  assert.strictEqual(entry.valence, -0.4)
+  assert.strictEqual(entry.history.length, 1, '旧判定要留在历史里')
+})
+
 ok('奖惩：耐受按天恢复，恢复后效用回升', () => {
   const appetites = defaultAppetites()
   applyStimulus(appetites, { category: '被信任' })
@@ -72,7 +86,11 @@ ok('奖惩：耐受按天恢复，恢复后效用回升', () => {
   const tired = appetites.categories[0].tolerance
   const changed = recoverAppetites(appetites, 5)
   assert.ok(changed.includes('被信任'))
-  assert.ok(appetites.categories[0].tolerance < tired)
+  const after = appetites.categories[0].tolerance
+  assert.ok(after < tired)
+  // 逐日乘法：5 天应是 0.85^5 左右，而不是"一次线性直接归零"
+  const expected = tired * Math.pow(0.85, 5)
+  assert.ok(Math.abs(after - expected) < 0.005, '恢复必须逐日乘法，实际 ' + after + ' 期望 ' + expected)
 })
 
 ok('兴趣：可以有很多个，按强度现算注意力份额', () => {
