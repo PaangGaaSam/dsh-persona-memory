@@ -5,6 +5,7 @@ import path from 'node:path'
 import { pickTurnMessage } from '../lib/posture-turn.js'
 import { buildSectionText, REDLINE_HEADING } from '../lib/inject.js'
 import { defaultCharacter, readCharacter, writeCharacter } from '../lib/character.js'
+import { defaultState, writeCurrentState } from '../lib/current-state.js'
 import { planTurnPosture } from '../lib/posture-turn.js'
 import { readPostures } from '../lib/posture.js'
 import { PROFILE_SECTIONS } from '../lib/profile.js'
@@ -134,6 +135,20 @@ ok('红线：redline.json 会被注入，且排在最前', () => {
   assert.ok(out.includes('不得出卖祖国。'))
   assert.ok(out.includes('先查证据再下结论'))
   assert.ok(out.indexOf(REDLINE_HEADING) < out.indexOf('## 教训') || !out.includes('## 教训'), '红线排在最前')
+})
+
+ok('姿态：性格与疲劳经 buildSectionText 真的改变姿态记录（不是只测 helper）', () => {
+  const { root, paths, config } = fixture()
+  const state = defaultState()
+  state.fatigue = 0.9
+  writeCurrentState(root, state)
+  writeCharacter(root, defaultCharacter({ caution: 0.95, exploration: 0.5, speed: 0.05 }))
+  buildSectionText(paths, config, { message: '今天天气不错', session: 's-a', turn: 1 })
+  writeCharacter(root, defaultCharacter({ caution: 0.05, exploration: 0.5, speed: 0.95 }))
+  buildSectionText(paths, config, { message: '今天天气不错', session: 's-b', turn: 1 })
+  const rows = readPostures(root, 10)
+  assert.strictEqual(rows.length, 2)
+  assert.notStrictEqual(rows[0].posture, rows[1].posture, '谨慎与冒进在同一情境下应选到不同姿态')
 })
 
 ok('姿态：生产读取的是实例性格参数（不是出厂 0.5）', () => {

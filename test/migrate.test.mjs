@@ -213,5 +213,17 @@ ok('没有 objects.json 的存量目录：用出厂默认对象兜底，不再 0
   assert.ok(plan.plan.some((row) => row.id === 'pref-1'), '默认对象（用户）应当命中')
 })
 
+ok('/migrate：对象表读坏时预览与 apply 都要警告，且不写教训标签', async () => {
+  const dir = fixture()
+  fs.mkdirSync(path.join(dir, 'cognition'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), '{oops')
+  const { runSlash } = await import('../lib/slash.js')
+  const preview = runSlash({ root: dir }, 'migrate', '', {})
+  assert.ok(preview.text.includes('无法解析'), '预览要提示对象表坏了')
+  const applied = runSlash({ root: dir }, 'migrate', 'apply', {})
+  assert.ok(applied.text.includes('无法解析'), 'apply 要提示对象表坏了')
+  assert.ok(!fs.existsSync(lessonTagsFile(dir)), '坏表时不该写教训标签')
+})
+
 await Promise.resolve()
 console.log(`\n${passed} migrate checks passed`)

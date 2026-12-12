@@ -44,13 +44,19 @@ ok('注册调用必须把 handler 传进去，且 migrate 在命令名单里', (
   assert.ok(SLASH_COMMANDS.some((command) => command.name === 'migrate'), 'SLASH_COMMANDS 必须包含 migrate')
 })
 
+ok('注入段无条件注册（预算 0 也能注入红线，改回 >0 无需重启）', () => {
+  const index = fs.readFileSync(path.join(here, '..', 'lib', 'index.js'), 'utf8')
+  assert.ok(/ctx\.systemPrompt\.section\(/.test(index), '必须有 section 注册')
+  assert.ok(!/if \(config\.promptBudgetChars > 0\) \{\s*ctx\.systemPrompt\.section/.test(index), '不能按预算决定是否注册')
+})
+
 ok('姿态接线：注入读取实例性格与疲劳，心跳里有空闲判定', () => {
   const inject = fs.readFileSync(path.join(here, '..', 'lib', 'inject.js'), 'utf8')
   assert.ok(/readCharacterForPosture\(/.test(inject), '姿态必须读实例性格')
   assert.ok(/fatigue: readFatigueForPosture\(/.test(inject), '姿态必须读当前疲劳')
   const index = fs.readFileSync(path.join(here, '..', 'lib', 'index.js'), 'utf8')
   assert.ok(/shouldRunIdle\(/.test(index), '心跳里必须有空闲判定')
-  assert.ok(/runIdle\(/.test(index), '命中时必须真的整理')
+  assert.ok(/maybeRunIdle\(/.test(index), '心跳应当走 maybeRunIdle（判断+执行）')
   assert.ok(!/result\.appetitesRecovered\b(?!\.length)/.test(index), 'recovered 是数组，加总必须取 length')
 })
 

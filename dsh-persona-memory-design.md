@@ -2229,3 +2229,43 @@ R7 目前是**「机制搭好、输入还没来」**：空闲触发、衰减、�
 新增 `test/util.test.mjs`（5 条：日历日加减、日历日差、todayKey、原子写不留残、自动建目录）；`e2e-inject` 加「项目段不能把画像挤没」。
 
 验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 21 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 14 migrate + 10 e2e + 9 wiring + 10 idle + 5 util + 26 feedback + 20 method + 16 reflection**，五个时区 exit 0。
+
+## 74. v0.9.7：终检修复（两份复检）
+
+### 74.1 BLOCKER：预算为 0 时提示词段根本不注册
+
+`ctx.systemPrompt.section` 被 `if (config.promptBudgetChars > 0)` 包着。用户把预算设 0（UI 允许）后，`/new` 保留的红线完全不注入；改回 1200 也要重启才恢复。
+
+修法：**无条件注册**，预算判断在 `text` 回调内由 `buildSectionText` 处理（预算 0 时返回 marker + 红线）。
+
+### 74.2 两条 MAJOR
+
+| 问题 | 修法 |
+|---|---|
+| 面板把出厂红线文案显示成「已生效」，而全新实例根本没有 `redline.json`，红线段为 0 | 面板新增 `redLineActive`；文件未落盘时显示「出厂文案，尚未落盘：执行 /new 后才会写进 redline.json 并注入」 |
+| `/migrate` 在对象表读坏时没有任何警告 | 预览与 apply 都输出 `⚠ cognition/objects.json 存在但无法解析`；坏表时不写任何标签（含教训标签），`matched/classified` 报 0 |
+
+### 74.3 `/new` 的范围定稿
+
+此前 README 说「清空全部记忆」但实际只清一部分。现在定稿：
+
+- **清空并快照**：`events.jsonl`、`facts-candidates.md`、`facts.hits.jsonl`，以及 `weekly/` 目录
+- **保留**：`index.jsonl`（哪些会话已消化的扫描游标）、`workspaces.json`（工区路径映射，属配置）
+- README 中英双语都补上了 `cognition/` 的清空/保留清单
+
+### 74.4 测试补强（三处「接线级」盲区）
+
+| 盲区 | 现在的断言 |
+|---|---|
+| 性格/疲劳有没有真的进生产姿态 | 写 `character.json` + `current-state.json(fatigue 0.9)`，经 `buildSectionText` 跑两次，断言 `postures.jsonl` 里姿态不同 |
+| 心跳 tick 有没有真的调 idle | 抽出 `maybeRunIdle` 并测试它（到期返回结果、冷却返回 null）；wiring 断言 index 用 `maybeRunIdle` |
+| 面板是不是永远显示默认值 | 写真实 `character.json`（caution 0.95）与状态（valence −0.5），断言 `/cognition` 返回 `caution 0.95`、状态含「偏负」、`redLineActive:false` |
+
+另外修了 `method.test` 的一条恒真断言、`prune` 在合法空表上清标签的问题、`idle` 的未来 mtime 处理（逐条跳过而不是整体清零）。
+
+### 74.5 诚实记录
+
+- 全新实例没有 `redline.json` 之前，红线**不会**进提示词；面板现在会这么说，不再显示成已生效
+- 六个对象存储仍没有生产写入方（STATUS §1.2 已登记），姿态的性格偏置只在手写 `character.json` 时可观测
+
+验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 22 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 15 migrate + 11 e2e + 9 wiring + 12 idle + 5 util + 26 feedback + 21 method + 16 reflection**，五个时区 exit 0。

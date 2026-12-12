@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  maybeRunIdle,
   idleFile,
   idleLogFile,
   lastActivityAt,
@@ -135,6 +136,29 @@ ok('lastActivityAt 取的是最大 mtime', () => {
   const recent = Date.now() - 1000
   fs.utimesSync(path.join(dir, 'lessons.md'), new Date(recent), new Date(recent))
   assert.ok(Math.abs(lastActivityAt(dir) - recent) < 5000)
+})
+
+ok('maybeRunIdle：到期才整理，返回结果；没到期返回 null', () => {
+  const dir = temp()
+  profileOnly(dir, Date.now() - 8 * 3600 * 1000)
+  const now = Date.now()
+  const idled = maybeRunIdle({ root: dir, config: {}, now })
+  assert.ok(idled !== null, '到期应当整理')
+  assert.ok(Array.isArray(idled.result.habitsArchived))
+  const again = maybeRunIdle({ root: dir, config: {}, now: now + 1000 })
+  assert.strictEqual(again, null, '冷却中不该整理')
+})
+
+ok('未来 mtime 只跳过那一条，不丢掉其它近期活动', () => {
+  const dir = temp()
+  const recent = Date.now() - 60 * 1000
+  profileOnly(dir, recent)
+  fs.writeFileSync(path.join(dir, 'lessons.md'), 'l')
+  const future = Date.now() + 48 * 3600 * 1000
+  fs.utimesSync(path.join(dir, 'lessons.md'), new Date(future), new Date(future))
+  const active = lastActivityAt(dir)
+  assert.ok(Math.abs(active - recent) < 5000, '近期文件的活动时间要保住，实际 ' + active)
+  assert.strictEqual(shouldRunIdle({ root: dir, config: {}, idleState: {}, now: Date.now() }).run, false)
 })
 
 await Promise.resolve()

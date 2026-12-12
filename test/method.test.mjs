@@ -355,6 +355,54 @@ ok('methodStage 状态变化：达标升 verified、有效率不足淘汰，各�
   assert.ok(!again.some((line) => line.includes('升为 verified')), again.join('\n'))
 })
 
+ok('/cognition：性格与状态读的是真实文件，不是永远默认', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-panel-'))
+  fs.mkdirSync(path.join(dir, 'cognition'), { recursive: true })
+  const { writeCharacter, defaultCharacter } = await import('../lib/character.js')
+  const { writeCurrentState, defaultState } = await import('../lib/current-state.js')
+  writeCharacter(dir, defaultCharacter({ caution: 0.95, exploration: 0.1, speed: 0.2 }))
+  const state = defaultState()
+  state.valence = -0.5
+  state.fatigue = 0.8
+  writeCurrentState(dir, state)
+  const routes = new Map()
+  registerRoutes({ register: ({ path: routePath, handler }) => routes.set(routePath, handler) }, {
+    paths: {
+      root: dir,
+      profileFile: path.join(dir, 'profile.md'),
+      personaFile: path.join(dir, 'persona.md'),
+      lessonsFile: path.join(dir, 'lessons.md'),
+      factsFile: path.join(dir, 'facts.md'),
+      stateFile: path.join(dir, 'state.json'),
+      logDir: path.join(dir, 'logs'),
+    },
+    state: { runs: [] },
+    getConfig: () => ({ promptBudgetChars: 1200 }),
+    applyConfig: () => ({}),
+    runOnce: async () => '',
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    version: '0.0.0',
+  })
+  const body = await new Promise((resolve, reject) => {
+    const request = Readable.from([])
+    request.method = 'GET'
+    request.url = '/persona-memory/cognition'
+    request.socket = { remoteAddress: '127.0.0.1' }
+    const chunks = []
+    const response = {
+      headersSent: false,
+      statusCode: 0,
+      writeHead(status, headers) { this.statusCode = status; this.headers = headers; this.headersSent = true; return this },
+      end(payload) { if (payload !== undefined) chunks.push(payload); resolve({ status: this.statusCode || 200, body: chunks.join('') }) },
+    }
+    try { void routes.get('/persona-memory/cognition')(request, response) } catch (error) { reject(error) }
+  })
+  const payload = JSON.parse(body.body)
+  assert.strictEqual(payload.character.params.caution, 0.95, '面板必须读真实性格')
+  assert.ok(payload.state.includes('偏负'), '面板必须读真实状态')
+  assert.strictEqual(payload.redLineActive, false, '没写 redline.json 时不能声称红线已生效')
+})
+
 ok('/cognition：红线以文件为准，budget 0 是关闭注入而不是超上限', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-redline-'))
   fs.mkdirSync(path.join(dir, 'cognition'), { recursive: true })
@@ -486,7 +534,7 @@ ok('/cognition：counts 里三类方法论状态现算', async () => {
   assert.strictEqual(payload.injection?.baseline, true, '面板给的是基准值，不是本轮实际注入')
   assert.strictEqual(typeof payload.injection?.disabled, 'boolean')
   // 0 预算 = 关闭注入，不能被当成"超上限"
-  assert.strictEqual(payload.injection?.budget > 0 ? payload.injection?.disabled : payload.injection?.disabled, payload.injection?.disabled)
+  assert.strictEqual(payload.injection?.disabled, payload.injection?.budget === 0, 'disabled 只在预算为 0 时为真')
   assert.strictEqual(typeof payload.redLine, 'string')
   assert.deepStrictEqual(payload.counts, {
     objects: 0,

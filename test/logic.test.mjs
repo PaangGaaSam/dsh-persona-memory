@@ -273,5 +273,21 @@ ok('打包：bootstrap 必须进发布包，否则安装后读不到出厂设置
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('bootstrap'), 'package.json files 必须包含 bootstrap')
 })
 
+ok('/new：事件与周报属于记忆会被清，会话索引与工区映射保留', () => {
+  const dir = temp()
+  for (const name of ['profile.md', 'events.jsonl', 'facts-candidates.md', 'facts.hits.jsonl', 'index.jsonl', 'workspaces.json']) {
+    fs.writeFileSync(path.join(dir, name), name, 'utf8')
+  }
+  fs.mkdirSync(path.join(dir, 'weekly'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'weekly', '2026-12-07.md'), 'w', 'utf8')
+  clearMemory({ root: dir })
+  for (const name of ['events.jsonl', 'facts-candidates.md', 'facts.hits.jsonl']) {
+    assert.ok(!fs.existsSync(path.join(dir, name)), name + ' 属于记忆，应被清')
+  }
+  assert.ok(!fs.existsSync(path.join(dir, 'weekly', '2026-12-07.md')), '周报应被清')
+  assert.ok(fs.existsSync(path.join(dir, 'index.jsonl')), '会话索引是扫描游标，不该清')
+  assert.ok(fs.existsSync(path.join(dir, 'workspaces.json')), '工区映射属于配置，不该清')
+})
+
 await Promise.resolve()
 console.log(`\n${passed} logic checks passed`)

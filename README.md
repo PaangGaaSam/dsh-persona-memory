@@ -247,18 +247,20 @@ Models occasionally stop mid-sentence (stream cut, near-timeout) and leave the J
 
 ## Slash commands
 
-Three commands sit in the host's command palette. They are registered only when the host composes the `commands` plugin (memory itself keeps working without it):
+Four commands sit in the host's command palette. They are registered only when the host composes the `commands` plugin (memory itself keeps working without it):
 
 | Command | What it does |
 |---|---|
 | `/new` | Preview what a reset would delete (every path with its file count and bytes). `/new confirm` snapshots all memory into `backups/reset-<timestamp>/` **first**, then deletes it |
 | `/backup` | Snapshot all memory into `backups/backup-<timestamp>/` right now |
 | `/reload` | Restore from the newest `backup-*` / `reset-*` snapshot; `/reload <dir>` restores one by name (a `safety-*` snapshot included) |
+| `/migrate` | Preview object tags for profile rows and reflection/methodology tags for lessons; `/migrate apply` writes the two sidecar files. Source text is never edited |
 
-**What counts as memory** — and therefore what these three commands touch:
+**What counts as memory** — and therefore what these commands touch:
 
-- Cleared / snapshotted / restored: `profile.md`, `persona.md`, `lessons.md`, `facts.md`, `identity.json`, `state.json`, and the `daily/`, `history/`, `logs/` directories.
-- Never touched: `config.json` (schedule, model, budget) and `backups/` (the snapshots). That exclusion is exactly what makes a reset undoable.
+- Cleared / snapshotted / restored: `profile.md`, `persona.md`, `lessons.md`, `facts.md`, `identity.json`, `state.json`, `events.jsonl`, `facts-candidates.md`, `facts.hits.jsonl`, and the `daily/`, `history/`, `logs/`, `weekly/` directories.
+- Inside `cognition/`: `objects.json`, `relations.json`, `facts.jsonl`, `reflections.jsonl`, `methods.jsonl`, `corrections.jsonl`, `habits.json`, `interests.json`, `appetites.json`, `values.json`, `character.json`, `current-state.json`, `postures.jsonl`, `idle.json` and its log are **cleared**; `self.json` (identity) and `redline.json` are **kept**.
+- Never touched: `config.json` (schedule, model, budget), `backups/` (the snapshots), `index.jsonl` (the "which sessions were digested" scan cursor) and `workspaces.json` (workspace path mapping). Those exclusions are what make a reset undoable and keep the schedule intact.
 
 Details that matter when you use them:
 
@@ -268,7 +270,7 @@ Details that matter when you use them:
 - Before writing anything `/reload` takes a `safety-*` snapshot, so the restore itself can be undone.
 - **The palette copy is Chinese**: the host's command schema accepts a plain string for `description` and has no locale field, so there is no English variant. Argument tokens stay English (`confirm`, the snapshot directory name).
 - Timestamps are local `yyyyMMdd-HHmmss`; two snapshots in the same second get `-2`, `-3`.
-- All three refuse to run while a digest is in flight.
+- All four refuse to run while a digest is in flight (including a digest in another process holding `.run.lock`).
 
 ## Tools
 
