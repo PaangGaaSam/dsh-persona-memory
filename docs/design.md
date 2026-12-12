@@ -2,7 +2,7 @@
 
 > 目标：每天定时跨工作区、跨会话总结当天内容 → 沉淀到同一份记忆 → 提炼用户的沟通习惯与思维模式 → 每轮对话自动注入，让回复更贴合用户。
 >
-> 状态：§1–§19 是最初的 v0.1 草案（保留原始判断，部分细节已被实现推翻）；§20 之后是实际实现中形成的设计，**冲突时以代码和 `STATUS.md` 为准**。目标宿主：DeepSeek Harness 桌面端，Node `^22.19.0 || >=24.0.0`。
+> 状态：§1–§19 是最初的 v0.1 草案（保留原始判断，部分细节已被实现推翻）；§20 之后是实际实现中形成的设计，**冲突时以代码和 `docs/STATUS.md` 为准**。目标宿主：DeepSeek Harness 桌面端，Node `^22.19.0 || >=24.0.0`。
 >
 > 术语：**性格 = 自述 = `persona.md`**。早期文档叫「性格层 / 陪伴性格」，实现里文件与条目都叫「自述」，指的是同一件东西。
 
@@ -1001,7 +1001,7 @@ title: 助手性格
 
 ### 37.1 这次做了什么
 
-按 `dsh-persona-memory-concept-model.md` 的四对象模型，加了两份 schema（`schemas/self-model.schema.json`、`schemas/relations.schema.json`）、一个纯函数分类器 `lib/cognize.js`（7 条规则，命中即停）和一个只读报告脚本 `tools/p0-split-report.mjs`。**没有接进日更，没有改任何现有读写路径**，报告与只读证明在 `p0-report/`。
+按 `docs/concept-model.md` 的四对象模型，加了两份 schema（`schemas/self-model.schema.json`、`schemas/relations.schema.json`）、一个纯函数分类器 `lib/cognize.js`（7 条规则，命中即停）和一个只读报告脚本 `tools/p0-split-report.mjs`。**没有接进日更，没有改任何现有读写路径**，报告与只读证明在 `p0-report/`。
 
 ### 37.2 真实数据拆出来的分布
 
@@ -1531,7 +1531,7 @@ evidence ≥ 12  → 启用三观选举（情境打分 + 任期上限）
 
 | 层 | 回答 | 载体 |
 |---|---|---|
-| **概念模型** | 有什么对象、什么机制（理论） | `dsh-persona-memory-concept-model.md` |
+| **概念模型** | 有什么对象、什么机制（理论） | `docs/concept-model.md` |
 | **逻辑模型** | 初始值、参数、规则表（常数表） | `bootstrap/defaults.v1.json` |
 | **代码** | 真正跑起来的实现（物理模型） | `lib/*.js` |
 
@@ -2161,7 +2161,7 @@ R7 目前是**「机制搭好、输入还没来」**：空闲触发、衰减、�
 
 ### 71.2 文档
 
-`STATUS.md` 从 0.3.7 更新到 0.9.3/0.9.4，新增「已经生效的 / 只搭了机制没有输入的 / 已知限制」三张表；`README.md` 增加同样的三栏说明；`package.json` 描述改为认知层与姿态。
+`docs/STATUS.md` 从 0.3.7 更新到 0.9.3/0.9.4，新增「已经生效的 / 只搭了机制没有输入的 / 已知限制」三张表；`README.md` 增加同样的三栏说明；`package.json` 描述改为认知层与姿态。
 
 ### 71.3 诚实记录
 

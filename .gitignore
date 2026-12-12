@@ -22,3 +22,6 @@ Thumbs.db
 # 并行开发用的本地 worktree
 .worktrees/
 .acl-backup/
+
+# 生成的拆分报告（tools/p0-split-report.mjs 产出）
+p0-report/

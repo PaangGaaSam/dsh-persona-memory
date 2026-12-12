@@ -4,6 +4,13 @@
 
 Stop the assistant in DSH from starting over every time. Once a day it digests the conversations locally and writes down what it learned about you — and where it went wrong itself — and slowly grows **a personality of its own**; then it reads that back before the next turn. Everything is a local file; nothing is uploaded.
 
+## Docs
+
+- [Concept model](docs/concept-model.md) — what the objects are, how they change, what the posture is.
+- [Design log](docs/design.md) — every release decision and its evidence (§1–§76).
+- [Project status](docs/STATUS.md) — what works today, what is mechanism-only, known limits.
+- [Changelog](CHANGELOG.md)
+
 ## The 30-second version
 
 1. Once a day (17:00 by default, configurable) it reads the session logs of every workspace and writes one daily note.

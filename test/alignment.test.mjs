@@ -106,7 +106,7 @@ ok('公理只在出厂设置里定义一份，代码不再抄第二份', () => {
 })
 
 ok('概念模型里的关键数值与出厂设置一致', () => {
-  const concept = fs.readFileSync(path.join(root, 'dsh-persona-memory-concept-model.md'), 'utf8')
+  const concept = fs.readFileSync(path.join(root, 'docs/concept-model.md'), 'utf8')
   const state = DEFAULTS.vec3.domains.state.origin
   // 概念模型 §30.5 必须写出当前出厂原点，不能让读者照旧值实现
   const expected = `arousal ${state[1].toFixed(2)}, patience ${state[2].toFixed(2)}`
