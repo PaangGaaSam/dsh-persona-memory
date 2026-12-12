@@ -1,7 +1,7 @@
 {
   "name": "dsh-persona-memory",
-  "version": "0.9.3",
-  "description": "Daily cross-workspace session digest that grows a user profile, a companion personality and an append-only lessons list, then injects all three into every prompt.",
+  "version": "0.9.4",
+  "description": "DSH memory plugin: daily digest grows a profile, a first-person self-account, lessons and cognitive objects; each turn it injects a posture-shaped memory block, with a panel and /migrate",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

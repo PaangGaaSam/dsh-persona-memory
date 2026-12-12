@@ -24,7 +24,7 @@ ok('对象表：同名重复插入只留一条，别名能解析回同一个对�
   const before = table.objects.length
   upsertObject(table, { type: 'person', name: '用户' })
   assert.strictEqual(table.objects.length, before, '同名的第二次 upsert 不该新增')
-  assert.strictEqual(resolveByName(table, 'D老师')?.id, 'person:用户')
+  assert.strictEqual(resolveByName(table, 'D老师'), null, 'D老师 是助手身份，不是用户别名')
   assert.strictEqual(resolveByName(table, '花生')?.type, 'agent')
   assert.strictEqual(resolveByName(table, '查无此人'), null)
   assert.throws(() => upsertObject(table, { type: 'robot', name: 'x' }), /未知的对象类型/)

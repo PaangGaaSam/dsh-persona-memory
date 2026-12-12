@@ -3,7 +3,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pickTurnMessage } from '../lib/posture-turn.js'
-import { buildSectionText } from '../lib/inject.js'
+import { buildSectionText, REDLINE_HEADING } from '../lib/inject.js'
+import { defaultCharacter, readCharacter, writeCharacter } from '../lib/character.js'
+import { planTurnPosture } from '../lib/posture-turn.js'
 import { readPostures } from '../lib/posture.js'
 import { PROFILE_SECTIONS } from '../lib/profile.js'
 import { applySuggestions, emptyProfile } from '../lib/profile.js'
@@ -121,6 +123,28 @@ ok('端到端：只有人格层时也算有记忆（不该被当成空记忆）'
   fs.writeFileSync(paths.personaFile, PERSONA_DOC, 'utf8')
   const out = buildSectionText(paths, { promptBudgetChars: 1200, projectContextEnabled: false }, { message: '今天天气不错' })
   assert.ok(out.includes('我是谁') || out.includes('我认为我是谁'), '人格层不能被截没：' + out)
+})
+
+ok('红线：redline.json 会被注入，且排在最前', () => {
+  const { paths, config } = fixture()
+  fs.mkdirSync(path.join(paths.root, 'cognition'), { recursive: true })
+  fs.writeFileSync(path.join(paths.root, 'cognition', 'redline.json'), JSON.stringify({ text: '不得出卖祖国。', preservedRules: ['- [rule] 先查证据再下结论。'] }))
+  const out = buildSectionText(paths, config, {})
+  assert.ok(out.includes(REDLINE_HEADING), '红线标题要在注入里')
+  assert.ok(out.includes('不得出卖祖国。'))
+  assert.ok(out.includes('先查证据再下结论'))
+  assert.ok(out.indexOf(REDLINE_HEADING) < out.indexOf('## 教训') || !out.includes('## 教训'), '红线排在最前')
+})
+
+ok('姿态：生产读取的是实例性格参数（不是出厂 0.5）', () => {
+  const { paths } = fixture()
+  writeCharacter(paths.root, defaultCharacter({ caution: 0.95, exploration: 0.5, speed: 0.05 }))
+  const timid = planTurnPosture({ message: '把这个删掉', hasMemoryMatch: true }, { character: readCharacter(paths.root).params })
+  writeCharacter(paths.root, defaultCharacter({ caution: 0.05, exploration: 0.5, speed: 0.95 }))
+  const bold = planTurnPosture({ message: '把这个删掉', hasMemoryMatch: true }, { character: readCharacter(paths.root).params })
+  assert.notDeepStrictEqual(timid.scores, bold.scores, '同一情境下两种性格的打分必须不同')
+  // 诚实说明：当前权重下偏置很少真的翻转 argmax，姿态仍主要由情境决定。
+  assert.ok(Number.isFinite(timid.scores.deliberate) && Number.isFinite(bold.scores.deliberate))
 })
 
 await Promise.resolve()

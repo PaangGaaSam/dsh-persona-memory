@@ -44,6 +44,21 @@ ok('注册调用必须把 handler 传进去，且 migrate 在命令名单里', (
   assert.ok(SLASH_COMMANDS.some((command) => command.name === 'migrate'), 'SLASH_COMMANDS 必须包含 migrate')
 })
 
+ok('姿态接线：注入读取实例性格与疲劳，心跳里有空闲判定', () => {
+  const inject = fs.readFileSync(path.join(here, '..', 'lib', 'inject.js'), 'utf8')
+  assert.ok(/readCharacterForPosture\(/.test(inject), '姿态必须读实例性格')
+  assert.ok(/fatigue: readFatigueForPosture\(/.test(inject), '姿态必须读当前疲劳')
+  const index = fs.readFileSync(path.join(here, '..', 'lib', 'index.js'), 'utf8')
+  assert.ok(/shouldRunIdle\(/.test(index), '心跳里必须有空闲判定')
+  assert.ok(/runIdle\(/.test(index), '命中时必须真的整理')
+  assert.ok(!/result\.appetitesRecovered\b(?!\.length)/.test(index), 'recovered 是数组，加总必须取 length')
+})
+
+ok('红线：注入里有读者', () => {
+  const inject = fs.readFileSync(path.join(here, '..', 'lib', 'inject.js'), 'utf8')
+  assert.ok(/renderRedline\(/.test(inject), 'redline.json 必须被注入读取')
+})
+
 ok('姿态消息查找走 pickTurnMessage 且带 agent id（不能退回 pop）', () => {
   assert.ok(
     /pickTurnMessage\(lastUserByAgent,\s*context\?\.agent\?\.id\)/.test(source),

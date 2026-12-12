@@ -8,9 +8,22 @@ Stop the assistant in DSH from starting over every time. Once a day it digests t
 
 1. Once a day (17:00 by default, configurable) it reads the session logs of every workspace and writes one daily note.
 2. From that note it grows three files: a **profile** (what it knows about you), a **self-account** (what it says about itself — its personality grows from here) and **lessons** (the step to change next time).
-3. Before every turn it puts lessons + profile + self-account into one small system-prompt block (1200 characters by default), so the assistant already "remembers" you without being told again.
+3. Before every turn it puts lessons + profile + self-account into one small system-prompt block (1200 characters by default), so the assistant already "remembers" you without being told again. A **posture** (intuition / deliberate / explore / defense), picked from your last message, decides the order and how much of each layer is read.
 
 There is one more layer, **facts**: verifiable details such as install paths, versions and how things are laid out. Facts never sit in the prompt — the assistant looks them up when it needs them, so the store can keep growing while the prompt stays the same size.
+
+## What is actually on (and what is not)
+
+This plugin grew past "three files" in the R1–R7 rounds. To keep the README honest:
+
+| Works today | Mechanism only — no input yet |
+|---|---|
+| Daily digest → profile / self-account / lessons | Character, values, current state, habits, interests, preferences: stored, shown on `/cognition`, but **nothing writes them in production** |
+| Injection of `lessons → project → profile → persona` each step | The posture's "read list" is logged, not yet used to choose objects |
+| **Posture**: picks intuition / deliberate / explore / defense from the latest user message and trims layers | The posture is chosen **one turn late** (prompt assembly runs before `agent/pre-step`) |
+| `/migrate` — adds object tags to profile rows and splits lessons into reflection / methodology (never edits the source text) | Impact scoring, cold start and goal/meaning weights exist in the factory defaults with no consumer |
+| `/new` keeps the red line and protected rules in `cognition/redline.json`, and that block is injected first | Idle maintenance usually finds nothing to tidy, because habits/preferences have no producer yet |
+| Idle maintenance: decays habits and recovers tolerance on a 60 s heartbeat | — |
 
 ## What you see after installing
 

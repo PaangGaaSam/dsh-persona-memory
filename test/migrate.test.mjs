@@ -172,5 +172,29 @@ ok('空数据：没有画像/教训时不抛错，也不写空文件', () => {
   assert.strictEqual(fs.existsSync(lessonTagsFile(dir)), false)
 })
 
+ok('对象表损坏时不做 prune（不能静默清空标签）', () => {
+  const dir = fixture()
+  const first = migrate(dir)
+  assert.ok(first.profile.changed >= 1)
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), '{oops')
+  const second = migrate(dir)
+  assert.strictEqual(second.profile.pruned, 0, '读不出对象表就不该删标签')
+  assert.strictEqual(second.profile.objectsReadable, false)
+  const saved = JSON.parse(fs.readFileSync(profileTagsFile(dir), 'utf8'))
+  assert.ok(Object.keys(saved).length >= 1, '旧标签还在')
+})
+
+ok('没有 objects.json 的存量目录：用出厂默认对象兜底，不再 0 匹配', () => {
+  const dir = temp()
+  fs.writeFileSync(path.join(dir, 'profile.md'), [
+    '---', 'version: 1', 'updatedAt: 2026-11-10T00:00:00.000Z', 'title: p', '---', '',
+    '## 沟通习惯',
+    '- [pref-1] [置信度 0.80] [最后验证 2026-11-10] 用户喜欢先给结论。',
+    '',
+  ].join('\n'))
+  const plan = planProfileTags(dir)
+  assert.ok(plan.plan.some((row) => row.id === 'pref-1'), '默认对象（用户）应当命中')
+})
+
 await Promise.resolve()
 console.log(`\n${passed} migrate checks passed`)

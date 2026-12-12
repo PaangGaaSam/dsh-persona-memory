@@ -2144,3 +2144,29 @@ git revert <本次提交>
 R7 目前是**「机制搭好、输入还没来」**：空闲触发、衰减、恢复、记录都通了，但 `habits.json` / `appetites.json` 还没有生产写入方，所以实际整理量常为 0。这一点写进日志与文档，不再让人以为它在干活。
 
 验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 11 migrate + 6 e2e + 6 wiring + 10 idle + 26 feedback + 20 method + 16 reflection**，exit 0。
+
+## 71. v0.9.4：发布前修复（R1–R7 全面复检后）
+
+### 71.1 正确性
+
+| 问题 | 修法 |
+|---|---|
+| R7 心跳日志把数组当数字加（`0+0+[] === "0"`），空转也走「整理完成」 | 取 `.length`；心跳与加载两处都改 |
+| 姿态只用出厂 0.5 的种子 | `buildSectionText` 读实例 `character.json` 与 `current-state.json`，把 `params` 与 `fatigue` 传给姿态选择 |
+| `redline.json` 没有读者（`/new` 保留的铁律模型看不到） | 新增 `renderRedline`，注入块最前、独立于姿态裁剪与预算 |
+| `prune` 在 `objects.json` 读坏时清空全部标签 | 只有对象表可读才 prune；读不出就不删 |
+| `/migrate` 在没跑过日更的存量目录匹配 0 条 | 无 `objects.json` 时用出厂默认对象兜底 |
+| `D老师` 被设成「用户」的别名 | 移除（那是助手自己的身份），测试同步 |
+| 习惯拾回口径与概念不符 | 概念同步为「50% 且不低于归档线 + 0.05」 |
+
+### 71.2 文档
+
+`STATUS.md` 从 0.3.7 更新到 0.9.3/0.9.4，新增「已经生效的 / 只搭了机制没有输入的 / 已知限制」三张表；`README.md` 增加同样的三栏说明；`package.json` 描述改为认知层与姿态。
+
+### 71.3 诚实记录
+
+- 性格偏置已接实例参数，但**当前权重下极少翻转姿态结果**——姿态仍主要由情境决定
+- 姿态依据的是**上一轮消息**（装配在 `agent/pre-step` 之前）
+- 六个对象存储仍**没有生产写入方**，`/cognition` 显示的是出厂值
+
+验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 13 migrate + 8 e2e + 8 wiring + 10 idle + 26 feedback + 20 method + 16 reflection**，exit 0。
