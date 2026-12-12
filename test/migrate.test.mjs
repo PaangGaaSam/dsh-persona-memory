@@ -225,5 +225,17 @@ ok('/migrate：对象表读坏时预览与 apply 都要警告，且不写教训�
   assert.ok(!fs.existsSync(lessonTagsFile(dir)), '坏表时不该写教训标签')
 })
 
+ok('对象表可读但为空时不 prune（合法空表不该清标签）', () => {
+  const dir = fixture()
+  migrate(dir)
+  const before = JSON.parse(fs.readFileSync(profileTagsFile(dir), 'utf8'))
+  assert.ok(Object.keys(before).length >= 1)
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), JSON.stringify({ version: 1, objects: [] }))
+  const result = migrate(dir)
+  assert.strictEqual(result.profile.pruned, 0)
+  const after = JSON.parse(fs.readFileSync(profileTagsFile(dir), 'utf8'))
+  assert.deepStrictEqual(after, before)
+})
+
 await Promise.resolve()
 console.log(`\n${passed} migrate checks passed`)

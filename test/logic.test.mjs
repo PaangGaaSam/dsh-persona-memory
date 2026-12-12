@@ -289,5 +289,35 @@ ok('/new：事件与周报属于记忆会被清，会话索引与工区映射保
   assert.ok(fs.existsSync(path.join(dir, 'workspaces.json')), '工区映射属于配置，不该清')
 })
 
+ok('/new：红线只保留生效铁律，[待确认] 与 [作废] 不进去', () => {
+  const dir = temp()
+  fs.writeFileSync(path.join(dir, 'profile.md'), 'p')
+  fs.writeFileSync(path.join(dir, 'lessons.md'), [
+    '---', 'version: 1', 'updatedAt: 2026-01-01T00:00:00.000Z', 'title: l', '---', '',
+    '## 铁律',
+    '- [rule-1] [作用域 全局] 生效的铁律。',
+    '- [rule-2] [作用域 全局] [待确认] 还没批的提案。',
+    '- [rule-3] [作用域 全局] [作废 2026-01-01] 已撤回的规则。',
+    '',
+  ].join('\n'))
+  resetMemory({ root: dir })
+  const rules = JSON.parse(fs.readFileSync(path.join(dir, 'cognition', 'redline.json'), 'utf8')).preservedRules
+  assert.deepStrictEqual(rules, ['- [rule-1] [作用域 全局] 生效的铁律。'])
+})
+
+ok('/new：红线超过 20 条时保留最新的，不静默丢掉新规则', () => {
+  const dir = temp()
+  fs.writeFileSync(path.join(dir, 'profile.md'), 'p')
+  const lines = ['---', 'version: 1', 'updatedAt: 2026-01-01T00:00:00.000Z', 'title: l', '---', '', '## 铁律']
+  for (let index = 1; index <= 22; index += 1) lines.push(`- [rule-${index}] [作用域 全局] 规则 ${index}。`)
+  lines.push('', '')
+  fs.writeFileSync(path.join(dir, 'lessons.md'), lines.join('\n'))
+  resetMemory({ root: dir })
+  const rules = JSON.parse(fs.readFileSync(path.join(dir, 'cognition', 'redline.json'), 'utf8')).preservedRules
+  assert.strictEqual(rules.length, 20)
+  assert.ok(rules.some((line) => line.includes('规则 22')), '最新的规则必须在内')
+  assert.ok(!rules.some((line) => line.includes('规则 1。')), '最旧的被挤出')
+})
+
 await Promise.resolve()
 console.log(`\n${passed} logic checks passed`)

@@ -232,7 +232,7 @@ Three hard constraints:
 
 ### Run notifications
 
-While the page is open it polls `/persona-memory/status` every 30 seconds. A new run raises a banner with time, session count, card count, profile / self-account deltas and how many rows were promoted / demoted / superseded. A failed self-account merge names the reason in the banner (file untouched, raw answer in the log) instead of looking like "nothing new to add". The banner always appears; ticking **run notifications** additionally asks for a desktop notification, and **test notification** probes whether the current shell allows one. Nothing is pushed while the page is closed — the host has no notification service to attach to.
+While the page is open it polls `/persona-memory/status` every 15 seconds. A new run raises a banner with time, session count, card count, profile / self-account deltas and how many rows were promoted / demoted / superseded. A failed self-account merge names the reason in the banner (file untouched, raw answer in the log) instead of looking like "nothing new to add". The banner always appears; ticking **run notifications** additionally asks for a desktop notification, and **test notification** probes whether the current shell allows one. Nothing is pushed while the page is closed — the host has no notification service to attach to.
 
 The run record itself carries the outcome (`profile`, `persona`, `lessons` including `truncated` and `suggestions`, `skipped`, `error`), so the banner never parses logs.
 

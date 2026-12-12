@@ -149,6 +149,7 @@ ok('姿态：性格与疲劳经 buildSectionText 真的改变姿态记录（不�
   const rows = readPostures(root, 10)
   assert.strictEqual(rows.length, 2)
   assert.notStrictEqual(rows[0].posture, rows[1].posture, '谨慎与冒进在同一情境下应选到不同姿态')
+  assert.strictEqual(rows[0].features.fatigue, 0.9, '疲劳必须真的从 current-state 读进来')
 })
 
 ok('姿态：生产读取的是实例性格参数（不是出厂 0.5）', () => {

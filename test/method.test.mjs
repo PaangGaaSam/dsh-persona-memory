@@ -444,6 +444,7 @@ ok('/cognition：红线以文件为准，budget 0 是关闭注入而不是超上
   })
   const payload = JSON.parse(body.body)
   assert.strictEqual(payload.redLine, '我自己的红线正文')
+  assert.strictEqual(payload.redLineActive, true, '写了 redline.json 就必须报告为已生效')
   assert.strictEqual(payload.injection.disabled, true, 'budget 0 是关闭注入')
   assert.strictEqual(payload.injection.truncated, false, '关闭注入不算超上限')
 })

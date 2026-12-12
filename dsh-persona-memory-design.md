@@ -2269,3 +2269,26 @@ R7 目前是**「机制搭好、输入还没来」**：空闲触发、衰减、�
 - 六个对象存储仍没有生产写入方（STATUS §1.2 已登记），姿态的性格偏置只在手写 `character.json` 时可观测
 
 验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 22 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 15 migrate + 11 e2e + 9 wiring + 12 idle + 5 util + 26 feedback + 21 method + 16 reflection**，五个时区 exit 0。
+
+## 75. v0.9.8：终验收口（最小必修集）
+
+### 75.1 中文 README 补齐（R4 唯一阻塞）
+
+英文 README 有 4 条命令、定稿的记忆范围与 `cognition/` 清单，中文还是旧的 3 条命令。补成与英文逐条对应：`/migrate`、`events.jsonl`/`facts-candidates.md`/`facts.hits.jsonl`/`weekly/` 的清空、`index.jsonl`/`workspaces.json` 的保留、`cognition/` 下除 `self.json`/`redline.json` 外全清。
+
+### 75.2 三处「改了没守」的护栏
+
+| 盲区 | 新增测试 | 对抗验证 |
+|---|---|---|
+| 红线过滤 `[待确认]`/`[作废]` | 生效 + 待确认 + 作废三条，断言只留生效那条 | 把过滤改回 `()=>true` → **红** |
+| 20 条上限 | 22 条铁律，断言保留最新 20 条（最新在前） | — |
+| `prune` 遇合法空表 | `objects:{objects:[]}` 时 `pruned:0` 且标签不变 | 删掉 `objectsCount > 0` → **红** |
+| 面板 `redLineActive` 为真 | 写了 `redline.json` 时断言 `true` | 写死 `false` → **红** |
+
+顺带：红线在超过 20 条时改为**最新优先**（原来文档顺序会导致新规则被挤出）。
+
+### 75.3 收尾
+
+STATUS 的「17 个导入套件」改回 16；删掉 `index.js` 里未使用的 `fs` 导入；e2e 补 `features.fatigue === 0.9` 断言（疲劳这一半不再只有 grep 级覆盖）。
+
+验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 24 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 16 migrate + 11 e2e + 9 wiring + 12 idle + 5 util + 26 feedback + 21 method + 16 reflection**，五时区 exit 0。
