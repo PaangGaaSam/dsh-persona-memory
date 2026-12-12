@@ -172,6 +172,23 @@ ok('空数据：没有画像/教训时不抛错，也不写空文件', () => {
   assert.strictEqual(fs.existsSync(lessonTagsFile(dir)), false)
 })
 
+ok('对象表损坏时完全不写标签（含孤儿标签不被重写成出厂对象）', () => {
+  const dir = fixture()
+  // 先造一条只有自定义对象才匹配的标签
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), JSON.stringify({ version: 1, objects: [{ id: 'obj-x', name: '专属名' }] }))
+  fs.appendFileSync(path.join(dir, 'profile.md'), '- [pref-9] [置信度 0.80] [最后验证 2026-11-10] 专属名相关的一条。\n')
+  migrate(dir)
+  const before = JSON.parse(fs.readFileSync(profileTagsFile(dir), 'utf8'))
+  assert.deepStrictEqual(before['pref-9'].objects, ['obj-x'])
+  // 读坏对象表后再跑：不能把 obj-x 改写成 person:用户
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), '{oops')
+  const result = migrate(dir)
+  assert.strictEqual(result.profile.objectsBroken, true)
+  assert.strictEqual(result.profile.changed, 0)
+  const after = JSON.parse(fs.readFileSync(profileTagsFile(dir), 'utf8'))
+  assert.deepStrictEqual(after['pref-9'].objects, ['obj-x'], '坏表时不得改写已有标签')
+})
+
 ok('对象表损坏时不做 prune（不能静默清空标签）', () => {
   const dir = fixture()
   const first = migrate(dir)

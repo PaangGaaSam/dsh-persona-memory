@@ -2,7 +2,7 @@ import assert from 'node:assert'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { DEFAULT_OBJECTS, ensureObjects, objectsText, readObjects, resolveByName, upsertObject, writeObjects } from '../lib/objects.js'
+import { DEFAULT_OBJECTS, ensureObjects, healObjectAliases, objectsText, readObjects, resolveByName, upsertObject, writeObjects } from '../lib/objects.js'
 import { ATTITUDE_DEFAULT, TRUST_DEFAULT, addBelief, beliefsOf, newRelation, readRelations, relationFor, setAttitude, writeRelations } from '../lib/relations.js'
 import { applyOutcome, defaultSelf, describeSelf, readSelf, recordForm, updateSelfIdentity, uptimeDays, writeSelf } from '../lib/self-model.js'
 import { appendFact, appendMethod, appendReflection, methodStatus, readAll, recordApplication } from '../lib/experience.js'
@@ -250,6 +250,20 @@ ok('自述与关系写盘：JSON 键顺序稳定，读回可复现', () => {
   const read = readSelf(dir)
   assert.strictEqual(read.age, self.age)
   assert.ok(objectsText(readObjects(dir)).includes('"objects"'))
+})
+
+ok('存量对象表：助手身份别名会被一次清理掉', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-alias-'))
+  fs.mkdirSync(path.join(dir, 'cognition'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'cognition', 'objects.json'), JSON.stringify({
+    version: 1,
+    objects: [{ id: 'person:用户', type: 'person', name: '用户', aliases: ['D老师', '老板'], primary: true }],
+  }))
+  const result = healObjectAliases(dir)
+  const user = readObjects(dir).objects.find((object) => object.id === 'person:用户')
+  assert.strictEqual(result.changed, 1)
+  assert.ok(!user.aliases.includes('D老师'), '助手身份别名必须被清掉')
+  assert.ok(user.aliases.includes('老板'), '其它别名保留')
 })
 
 await Promise.resolve()

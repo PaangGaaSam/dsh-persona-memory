@@ -2170,3 +2170,27 @@ R7 目前是**「机制搭好、输入还没来」**：空闲触发、衰减、�
 - 六个对象存储仍**没有生产写入方**，`/cognition` 显示的是出厂值
 
 验收：`node test/run.mjs` → **202 + 12 doc + 17 cognition + 12 defaults + 21 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 13 migrate + 8 e2e + 8 wiring + 10 idle + 26 feedback + 20 method + 16 reflection**，exit 0。
+
+## 72. v0.9.5：推送前的三条必修
+
+最后一轮复检（agent-23）驳回推送，三条都实测复现：
+
+| 级别 | 问题 | 修法 |
+|---|---|---|
+| BLOCKER | `if (parts.length === 0) return ''` 在红线之前执行 → **`/new` 之后记忆为空时红线完全不注入**，而那正是它唯一存在的场景 | 红线在所有提前返回之前取；空记忆或 `promptBudgetChars=0` 时仍返回「marker + 红线」 |
+| MAJOR | `objects.json` 存在但读坏时走 `DEFAULT_OBJECTS` 兜底，`/migrate apply` 会把自定义标签**静默改写成出厂对象** | 区分「文件不存在」与「存在但读不出」；读坏时 plan 为空、不写任何标签，`/migrate` 输出警告 |
+| MAJOR | 只改 `DEFAULT_OBJECTS` 不会自愈存量表，本机 `objects.json` 仍把 `D老师` 当用户别名 | 新增 `healObjectAliases`（写盘），`/migrate` 时一并执行 |
+
+顺带同步：概念模型 §29 的两处拾回口径、STATUS 的 0.9.4/41 提交/202 测试。
+
+### 72.1 我自己复验的三个场景
+
+```
+① /new confirm 后红线注入: true | 铁律保留: true | 长度: 119
+② 对象表读坏 objectsBroken: true | 已有标签未被改写: true
+③ 存量别名自愈: 磁盘里 D老师 已移除，其它别名保留
+```
+
+五时区 202 项全过。
+
+验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 21 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 14 migrate + 9 e2e + 9 wiring + 10 idle + 26 feedback + 20 method + 16 reflection**，exit 0。

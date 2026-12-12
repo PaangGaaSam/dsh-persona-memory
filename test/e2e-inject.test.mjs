@@ -147,5 +147,25 @@ ok('姿态：生产读取的是实例性格参数（不是出厂 0.5）', () => 
   assert.ok(Number.isFinite(timid.scores.deliberate) && Number.isFinite(bold.scores.deliberate))
 })
 
+ok('红线：记忆层为空（/new 之后）也必须注入', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-e2e-redline-'))
+  const paths = {
+    root,
+    profileFile: path.join(root, 'profile.md'),
+    personaFile: path.join(root, 'persona.md'),
+    lessonsFile: path.join(root, 'lessons.md'),
+    factsFile: path.join(root, 'facts.md'),
+    logDir: path.join(root, 'logs'),
+  }
+  fs.mkdirSync(path.join(root, 'cognition'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'cognition', 'redline.json'), JSON.stringify({ text: '不得出卖祖国。', preservedRules: ['- [rule] 先查证据。'] }))
+  const out = buildSectionText(paths, { promptBudgetChars: 1200, projectContextEnabled: false }, { message: '你好' })
+  assert.ok(out.includes(REDLINE_HEADING), '空记忆也要有红线块')
+  assert.ok(out.includes('先查证据'))
+  // 预算为 0 也不该关掉红线
+  const off = buildSectionText(paths, { promptBudgetChars: 0 }, { message: '你好' })
+  assert.ok(off.includes(REDLINE_HEADING), '预算为 0 时红线仍在')
+})
+
 await Promise.resolve()
 console.log(`\n${passed} e2e checks passed`)
