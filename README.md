@@ -26,6 +26,19 @@ A test (`test/alignment.test.mjs`) fails when a configured section has no reader
 a documented number drifts from the factory default. That guard exists because "the config
 is there but nobody reads it" is the most common silent failure in this project.
 
+## Two views of the model
+
+**Architecture (structure)** — what the objects are, how they are grouped, and how a posture
+selects among them. Colours are categories, not order; dashed lines are the factory default
+chain, replaceable by the posture.
+
+![Metacognition v8: object categories and posture](docs/images/architecture.svg)
+
+**Data flow (dynamics)** — what flows where over time, and where attenuation, crisis and
+memory live.
+
+![Metacognition v6: current state, loops, outputs, memory](docs/images/dataflow.svg)
+
 ## What happens each turn
 
 ```
