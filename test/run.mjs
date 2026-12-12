@@ -19,6 +19,7 @@ import './migrate.test.mjs'
 import './e2e-inject.test.mjs'
 import './wiring.test.mjs'
 import './idle.test.mjs'
+import './util.test.mjs'
 import './feedback.test.mjs'
 // P2b-2：复盘生成（纠正 → 事实 + 复盘）的测试单独一个文件，但仍在同一个入口跑。
 import './reflection.test.mjs'

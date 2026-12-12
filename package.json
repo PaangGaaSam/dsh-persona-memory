@@ -1,6 +1,6 @@
 {
   "name": "dsh-persona-memory",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "description": "DSH memory plugin: daily digest grows a profile, a first-person self-account, lessons and cognitive objects; each turn it injects a posture-shaped memory block, with a panel and /migrate",
   "type": "module",
   "main": "lib/index.js",

@@ -2194,3 +2194,38 @@ R7 目前是**「机制搭好、输入还没来」**：空闲触发、衰减、�
 五时区 202 项全过。
 
 验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 21 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 14 migrate + 9 e2e + 9 wiring + 10 idle + 26 feedback + 20 method + 16 reflection**，exit 0。
+
+## 73. v0.9.6：复检列的三条「推送后优先」
+
+### 73.1 时区日期边界（最隐蔽的一类）
+
+`profile.js` 的自述降级、`digest.js` 的两处日报日号、`weekly.js` 的周期判断，原先都用「本地时间戳相减 ÷ 86400000」或「减 86400000 毫秒」。夏令时那天只有 23 小时，会少算一天 / 跳过一整天日报。
+
+修法：`lib/util.js` 新增三个日历日工具——`dayKeyMs`（UTC 日号）、`daysBetweenKeys`、`shiftDayKey`；四处全部改用它。
+
+实测（TZ=America/Los_Angeles，跨 2026-03-08 春令时）：
+
+```
+读最近 3 天日报 → 2026-03-10, 2026-03-09, 2026-03-08   （修前少了 03-08）
+整 7 天判断 → 7（修前 6）
+```
+
+### 73.2 项目段挤掉画像
+
+`projectAllowed = 画像配额 + 剩余预算`，新用户画像本来就短，被项目事实占满后提示词里只剩项目、看不到「关于我」。
+
+修法：项目段只能吃画像的**余量**（`画像配额 − 120` 字符）；画像不足 120 时不设地板，保持原行为。
+
+### 73.3 并发写 EPERM
+
+`writeTextAtomic` 的 `renameSync` 在 Windows 上撞到杀软/另一进程占用会直接失败并留下 `.tmp-*`。
+
+修法：临时名加随机后缀（避免同毫秒撞名）、对 `EPERM/EACCES/EBUSY` 短重试 5 次、失败时删掉 tmp 再抛。
+
+实测：4 个进程各写 200 次同一文件 → **退出码 0,0,0,0；最终 JSON 合法；残留 tmp 0**。
+
+### 73.4 测试
+
+新增 `test/util.test.mjs`（5 条：日历日加减、日历日差、todayKey、原子写不留残、自动建目录）；`e2e-inject` 加「项目段不能把画像挤没」。
+
+验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 21 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 14 migrate + 10 e2e + 9 wiring + 10 idle + 5 util + 26 feedback + 20 method + 16 reflection**，五个时区 exit 0。

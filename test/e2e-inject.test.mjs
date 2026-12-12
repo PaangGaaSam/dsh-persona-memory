@@ -167,5 +167,21 @@ ok('红线：记忆层为空（/new 之后）也必须注入', () => {
   assert.ok(off.includes(REDLINE_HEADING), '预算为 0 时红线仍在')
 })
 
+ok('项目段不能把画像挤掉（短画像也留一份）', () => {
+  const { root, paths, config } = fixture()
+  // 三条项目事实，预算给得足够让它们全进
+  const facts = [
+    '---', 'version: 1', 'updatedAt: 2026-12-01T00:00:00.000Z', 'title: 事实',
+    '---', '', '## 事实',
+    '- [fact-1] [作用域 项目:demo] [来源 人] [确认 2026-12-01] 本项目先跑测试再合并（锚点：2026-12-01 · 人工新增）',
+    '- [fact-2] [作用域 项目:demo] [来源 人] [确认 2026-12-01] 本项目用 pnpm（锚点：2026-12-01 · 人工新增）',
+    '- [fact-3] [作用域 项目:demo] [来源 人] [确认 2026-12-01] 本项目不改 dist（锚点：2026-12-01 · 人工新增）',
+    '', '## 已作废', '',
+  ].join('\n')
+  fs.writeFileSync(paths.factsFile, facts)
+  const out = buildSectionText(paths, { ...config, projectBudgetChars: 400, projectContextEnabled: true }, { cwd: 'D:\\demo' })
+  assert.ok(out.includes('与用户协作的已知偏好'), '画像不能被项目段挤没：' + out.slice(0, 200))
+})
+
 await Promise.resolve()
 console.log(`\n${passed} e2e checks passed`)
