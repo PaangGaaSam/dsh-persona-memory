@@ -2432,3 +2432,46 @@ M5  收尾：取消上限、文档（含 docs/limits.md）、测试
 - **M3**：三观未成形时铁律全注入；成形后可选择性注入；跳过有留痕；注入内每条带理由；预算不超
 - **M4**：独立页只读且能搜索分页；宿主页只调一个接口
 - **M5**：上限清单在文档里可逐条对应，取消的上限没有残留的静默截断
+
+## 78. turn/end 钩子查证（DSH 0.2.2-rc.5）
+
+### 78.1 结论：存在，且能修掉「一轮滞后」
+
+| 事实 | 证据 |
+|---|---|
+| `turn/start` / `turn/end` 是**会话事件** | `@deepseek-ai/dsh-session@0.2.2-rc.5` 的事件白名单里都有；`SessionEventMap` 声明 `'turn/start': { turn: number }`、`'turn/end': { turn: number; reason: TurnEndReason }` |
+| 由 agent 循环发出 | `@deepseek-ai/dsh-agent-loop/lib/index.js:744` `append("turn/start", { turn })`；`:832` `append("turn/end", { turn, reason: turnEnds })` |
+| 插件可订阅 | `ctx.on("session/event", (session, event) => …)`，回调拿 `(session, event)`；`@deepseek-ai/dsh-compaction-basic/lib/index.js:874` 就是现成例子 |
+| `reason.kind` 的取值 | `completed` / `max-tokens` / `blocked` / `aborted` / `error`（agent-loop 里五处赋值） |
+| 能拿到 session id | `Session.id` 是 getter；`Agent` 有 `this.session`，所以 `context.agent.session.id` |
+| 还能拿到本轮用户消息 | `user/message` 同在事件白名单里，且在 `turn/start` 之前写入 |
+
+### 78.2 这解决了什么
+
+1. **姿态不再滞后一轮**：`user/message` 事件先到，`assemble()` 时已能查到**本轮**消息，不必退回上一轮
+2. **决策留痕有了准确的键**：`(sessionId, turn)` 由事件给出，不再是"每步一行"
+3. **`turn/end` 是天然的收尾点**：一轮结束时写 `decisions.jsonl`，不用猜
+
+### 78.3 实现要点
+
+```js
+ctx.on('session/event', (session, event) => {
+  if (event.type === 'user/message') lastUserBySession.set(session.id, { text, at })
+  if (event.type === 'turn/start') currentTurn.set(session.id, event.data.turn)
+  if (event.type === 'turn/end') { recordDecision(session.id, event.data.turn, event.data.reason); clear(session.id) }
+})
+```
+
+- 会话结束/销毁时要**清理缓存**，否则 Map 会一直长
+- `turn/end` 的 `reason.kind` 要进记录：被中止的一轮不该算"想清楚了"
+- 旧的 `pickTurnMessage` 降级为**兜底**（事件没到时仍用上一轮），不移除
+
+### 78.4 排期
+
+进 **v2.0（M0）**，在归一融合之前——它便宜、独立，而且后面三项都受益。
+
+验收：
+
+- 同一轮里 `buildSectionText` 拿到的是**本轮**消息（不再是上一轮）
+- `postures.jsonl` 的记录带真实 `session` 与 `turn`，不再每步一行
+- `turn/end` 被中止（`aborted`/`error`）时，那一轮的记录带 reason，且不计入"想清楚"
