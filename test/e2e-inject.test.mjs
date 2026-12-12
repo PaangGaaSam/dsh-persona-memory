@@ -199,5 +199,19 @@ ok('项目段不能把画像挤掉（短画像也留一份）', () => {
   assert.ok(out.includes('与用户协作的已知偏好'), '画像不能被项目段挤没：' + out.slice(0, 200))
 })
 
+ok('预算压力：与姿态无关，只报告压缩量', async () => {
+  const { renderLayers } = await import('../lib/inject.js')
+  const { root, paths } = fixture()
+  // 把画像塞长，制造压缩
+  const filler = Array.from({ length: 30 }, (_, index) => `- [pref-${index + 20}] [置信度 0.80] [最后验证 2026-11-10] 第 ${index + 20} 条偏好，占预算。`).join('\n')
+  fs.appendFileSync(paths.profileFile, filler + '\n')
+  const tight = renderLayers(paths, { promptBudgetChars: 200, projectContextEnabled: false }, {})
+  assert.ok(tight.pressure.shrunk > 0, '预算很小必须报告压缩量')
+  assert.strictEqual(tight.pressure.budget, 200)
+  const loose = renderLayers(paths, { promptBudgetChars: 2000, projectContextEnabled: false }, {})
+  assert.ok(loose.pressure.shrunk < tight.pressure.shrunk, '预算宽松时压缩更少')
+  assert.strictEqual(loose.pressure.tight, false)
+})
+
 await Promise.resolve()
 console.log(`\n${passed} e2e checks passed`)

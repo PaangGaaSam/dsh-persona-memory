@@ -2292,3 +2292,52 @@ R7 目前是**「机制搭好、输入还没来」**：空闲触发、衰减、�
 STATUS 的「17 个导入套件」改回 16；删掉 `index.js` 里未使用的 `fs` 导入；e2e 补 `features.fatigue === 0.9` 断言（疲劳这一半不再只有 grep 级覆盖）。
 
 验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 24 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 16 migrate + 11 e2e + 9 wiring + 12 idle + 5 util + 26 feedback + 21 method + 16 reflection**，五时区 exit 0。
+
+## 76. v0.9.9：预算与急迫感拆干净（按需注入仍排后）
+
+### 76.1 五个口径（用户已拍板）
+
+| # | 口径 | 实现 |
+|---|---|---|
+| 1 | `promptBudgetChars` = **记忆块字符上限** | 只管四层；不含 marker/分隔符；不含红线 |
+| 2 | 空间压力**完全不影响姿态** | `pressure` 只产出数字，姿态只看消息语义与性格 |
+| 3 | 压缩**只进面板与日志**，不打断对话 | 面板「压缩了 N 字符」；日志一行 |
+| 4 | 时间压力只来自消息语义 | 0.7.6 已解耦，本轮未改 |
+| 5 | 红线永远在预算之外 | 预算为 0 时仍注入红线 |
+
+### 76.2 空间压力的度量
+
+`renderLayers` 新增 `pressure`：
+
+```
+used     实得字符（四层之和，不含红线/分隔符）
+budget   配置上限
+ratio    used / budget
+shrunk   Σ max(0, 想要 − 实得)   ← "想要"按不受预算约束的上限量
+tight    ratio ≥ 0.9
+order    ['project','lessons','profile','persona']（记录用，暂不改注入结果）
+```
+
+第一版 `shrunk` 恒为 0，因为"想要多少"是在预算内量的——量到的只是"这个额度内能放多少"。改成按远大于预算的上限量之后才有意义：
+
+```
+预算 200  → shrunk 370（压缩明显）
+预算 600  → shrunk 0，tight true（刚好紧凑）
+预算 1200 → shrunk 0，tight false（宽松）
+```
+
+### 76.3 明确没做的
+
+**「按优先级牺牲」（project → lessons → profile → persona）只记录了顺序，没有真的改注入结果。** 现在四种顺序与既有份额分配等价，没有超预算情形可触发；真正需要它的是"按需注入"，见 §77 待办。
+
+### 76.4 按需注入（下一阶段，设计已存）
+
+用户提出：教训 ABC + 习惯 DFG，按当前场景注入 BF，下一次 ACG。方向正确，分三步：
+
+1. 规则打分（触发词命中、项目作用域、置信度、最近确认、置顶）——现在就能做
+2. 场景特征（工作区、消息关键词、最近主题词，词法不做向量）
+3. 语义相似度（等向量库）
+
+前置：习惯/兴趣/画像条目需要主题标签（`/migrate` 目前只给画像打对象标签）。
+
+验收：`node test/run.mjs` → **202 + 12 doc + 18 cognition + 12 defaults + 24 logic + 19 habit + 14 posture + 8 alignment + 21 turn + 16 migrate + 12 e2e + 9 wiring + 12 idle + 5 util + 26 feedback + 21 method + 16 reflection**，五时区 exit 0。

@@ -534,6 +534,8 @@ ok('/cognition：counts 里三类方法论状态现算', async () => {
   assert.strictEqual(typeof payload.injection?.budget, 'number')
   assert.strictEqual(payload.injection?.baseline, true, '面板给的是基准值，不是本轮实际注入')
   assert.strictEqual(typeof payload.injection?.disabled, 'boolean')
+  assert.strictEqual(typeof payload.injection?.shrunk, 'number')
+  assert.strictEqual(typeof payload.injection?.tight, 'boolean')
   // 0 预算 = 关闭注入，不能被当成"超上限"
   assert.strictEqual(payload.injection?.disabled, payload.injection?.budget === 0, 'disabled 只在预算为 0 时为真')
   assert.strictEqual(typeof payload.redLine, 'string')
